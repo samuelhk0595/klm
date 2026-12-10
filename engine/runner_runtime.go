@@ -128,7 +128,15 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 			return err
 		}
 		inputs := []runnerInput{}
-		rows, err := st.tx.QueryContext(st.ctx, `SELECT body FROM runner_inputs WHERE execution_id=? AND state='retained' ORDER BY position LIMIT 32`, executionID)
+		// Reserve a slot for the first actionable input, even behind a long
+		// passive backlog. Keep the oldest other inputs and deliver the selected
+		// batch in ledger order; overflow passive inputs remain retained.
+		rows, err := st.tx.QueryContext(st.ctx, `WITH actionable AS (
+			SELECT id FROM runner_inputs WHERE execution_id=? AND state='retained' AND json_extract(body,'$.mode')<>'passive' ORDER BY position LIMIT 1
+		) SELECT body FROM (
+			SELECT body,position FROM runner_inputs WHERE execution_id=? AND state='retained'
+			ORDER BY id=(SELECT id FROM actionable) DESC,position LIMIT 32
+		) ORDER BY position`, executionID, executionID)
 		if err != nil {
 			return err
 		}

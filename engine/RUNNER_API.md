@@ -267,10 +267,17 @@ That earlier evidence does not validate the relaxed initial-CWD behavior.
 ## Delivery and lifecycle events
 
 `steer` enters the next eligible native step; `queue` waits for turn completion.
-`passive` can join an active turn but alone does not start an idle turn. Source
+`passive` can join an active turn but alone does not start an idle turn. A new
+turn claims at most 32 inputs: the first actionable input and the oldest 31
+others, ordered by their original ledger positions. An oversized passive backlog
+may therefore straddle actionable inputs across turns; unselected inputs remain
+retained, not included. Actionable inputs retain FIFO order. Source
 kind/ID remain explicit even when native transport uses user-role messages.
 Claim, native acceptance and observed inclusion remain separate; an ACK is not
 inclusion. Mention snapshots use the existing contained, bounded preparation.
+The same source kind/ID and body submitted under a new operation ID returns a
+receipt for the canonical durable input, without redelivery or reopening completed
+work. Original operation receipts remain immutable.
 
 Coordinators with `configuration_gate=true` emit `capture_request` before a new
 complete turn. This is a fixed lifecycle request, not a model tool. The owning

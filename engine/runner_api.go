@@ -615,18 +615,30 @@ func (a *app) runnerInputHTTP(w http.ResponseWriter, r *http.Request) {
 		if current.Kind == "worker" && workerUnavailable {
 			return controlError(409, "This worker cannot continue without reconciliation.")
 		}
-		if current.Kind == "worker" && current.State == "native_completed" {
-			current.State = "idle"
-			if err := st.putRunnerExecution(current); err != nil {
-				return err
-			}
-		}
 		execution = current
 		input.ID = newID()
 		if err := a.runner.enqueueTx(st, execution, input); err != nil {
 			return err
 		}
-		receipt, err = st.runnerReceipt(execution.IntegrationID, input.OperationID, revision(append([]byte(execution.ID+"/"), encoded...)), input)
+		// Source retries can use a new operation ID. Receipt the durable input,
+		// not the provisional identity that enqueueTx may have deduplicated.
+		var canonical runnerInput
+		var body []byte
+		var state string
+		if err := st.tx.QueryRowContext(st.ctx, `SELECT body,state FROM runner_inputs WHERE execution_id=? AND source_kind=? AND source_id=?`, execution.ID, input.SourceKind, input.SourceID).Scan(&body, &state); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(body, &canonical); err != nil {
+			return err
+		}
+		canonical.State = state
+		if canonical.ID == input.ID && current.Kind == "worker" && current.State == "native_completed" {
+			current.State = "idle"
+			if err := st.putRunnerExecution(current); err != nil {
+				return err
+			}
+		}
+		receipt, err = st.runnerReceipt(execution.IntegrationID, input.OperationID, revision(append([]byte(execution.ID+"/"), encoded...)), canonical)
 		return err
 	})
 	if err == nil {
