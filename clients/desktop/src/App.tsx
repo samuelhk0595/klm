@@ -29,7 +29,7 @@ import { KlmAgentWorkspace } from './features/klm-agent/KlmAgentWorkspace';
 import { ActivityPagingContext } from './features/klm-agent/activityPaging';
 import { SessionOverlay } from './features/klm-agent/SessionOverlay';
 import { isSessionResponse, mergeSessions, prependHistory } from './features/chat/sessionState';
-import { ConversationHistory } from './features/chat/ConversationHistory';
+import { ConversationHistory, type ConversationHistoryHandle } from './features/chat/ConversationHistory';
 import { DelegationRequests } from './features/chat/DelegationRequests';
 import { SessionNavigationProvider } from './features/chat/SessionNavigation';
 import { SubagentView } from './features/chat/SubagentView';
@@ -397,6 +397,7 @@ export function App() {
   const [sideErrors, setSideErrors] = useState<Record<string, string>>({});
   const openingSide = useRef(new Set<string>());
   const [drafts, setDrafts] = useEngineDraft<Record<string, ComposerDraft>>(chatDraftKeys.composers, {});
+  const mainHistory = useRef<ConversationHistoryHandle>(null);
   metadataPins.current = new Set([activeId, generalSession?.id ?? '', sideSession?.id ?? '', ...floatingSessionIds, ...Object.values(floatingSubagentIds), ...mobileChatSheets.flatMap(sheet => [sheet.sessionId, sheet.subagentId ?? '']), ...[...historyAccess.current].sort((a,b) => b[1]-a[1]).slice(0,6).map(([id]) => id)]);
   const [settingsOpen, setSettingsOpen] = useEngineDraft('ui.settings', () => new URLSearchParams(window.location.search).get('klm-library') === '1');
   const shell = useRef<HTMLDivElement>(null);
@@ -914,7 +915,7 @@ export function App() {
     const message: LocalSubmission = { id: clientMessageId(), draft, sources, mode, status: 'sending', ...(IS_DESKTOP ? { composerKey } : {}) };
     setLocalMessages(current => ({ ...current, [target.id]: [...(current[target.id] ?? []), message] }));
     submitLocal(target, message);
-    return true;
+    return message.id;
   }
   function restoreLocal(target: Session, message: LocalSubmission, key = target.id) {
     if ((drafts[key]?.text || drafts[key]?.mentions.length) && !(IS_DESKTOP && sameComposerDraft(drafts[key], message.draft))) {
@@ -937,7 +938,9 @@ export function App() {
   }
   function send(draft: ComposerDraft, mode?: SendMode) {
     if (!session || !draft.text.trim()) return false;
-    return sendMessage(session, draft, [], mode);
+    const id = sendMessage(session, draft, [], mode);
+    if (id) mainHistory.current?.revealMessage(id);
+    return !!id;
   }
   function receiveSession(snapshot: SessionResponse) {
     setEngine(current => ({ ...current, sessions: mergeSessions(current.sessions, [snapshot], 'kind' in snapshot && snapshot.kind === 'reset' && !!snapshot.history) }));
@@ -1271,7 +1274,7 @@ export function App() {
         <SessionOverlay session={overlaySession} project={overlayProject} onClose={() => setOverlaySessionId('')} onOpenProject={openSessionInProject}
           background={overlaySession && generalSession ? <ConversationHistory session={generalSession} working={generalSession.status === 'running'} label="KLM Agent background conversation" onSnapshot={receiveSession} onHistory={receiveHistory} /> : null}>
         {generalView && (openSubagentIds.length > 0 || overlaySession && selectedGraphId) && <div className="session-navigation"><TabNav<SessionTab> value={activeTab} onChange={tab => setSessionTabs(current => ({ ...current, [activeId]: tab }))} items={tabItems} /></div>}
-        {activeTab === 'chat' && <ConversationHistory key={session.id} session={session} subagents={sessions.filter(item => item.parentId === activeId && item.role === 'subagent')} working={working} label={overlaySession ? `${session.title} conversation` : generalConversation ? 'KLM Agent conversation' : 'Conversation'} onSnapshot={receiveSession} onHistory={receiveHistory} onEventChange={receiveEvent} onAskSide={generalView ? undefined : askSide} onOpenSubagent={openSubagent} empty={<div className="empty-chat"><div className="empty-chat-brand" role="img" aria-label={generalConversation ? 'KLM Agent' : 'KLM Harness'}><img className="empty-chat-brand-icon" src={klmIcon} alt="" /><span className="empty-chat-wordmark" aria-hidden="true"><span>K</span><span>L</span><span>M</span></span><Badge>{generalConversation ? 'Agent' : 'Harness'}</Badge></div><h2>What would you like to work on?</h2></div>} />}
+        {activeTab === 'chat' && <ConversationHistory key={session.id} ref={mainHistory} session={session} subagents={sessions.filter(item => item.parentId === activeId && item.role === 'subagent')} working={working} label={overlaySession ? `${session.title} conversation` : generalConversation ? 'KLM Agent conversation' : 'Conversation'} onSnapshot={receiveSession} onHistory={receiveHistory} onEventChange={receiveEvent} onAskSide={generalView ? undefined : askSide} onOpenSubagent={openSubagent} empty={<div className="empty-chat"><div className="empty-chat-brand" role="img" aria-label={generalConversation ? 'KLM Agent' : 'KLM Harness'}><img className="empty-chat-brand-icon" src={klmIcon} alt="" /><span className="empty-chat-wordmark" aria-hidden="true"><span>K</span><span>L</span><span>M</span></span><Badge>{generalConversation ? 'Agent' : 'Harness'}</Badge></div><h2>What would you like to work on?</h2></div>} />}
         {activeTab.startsWith('subagent:') && <SubagentView session={activeSubagent} onSnapshot={receiveSession} onHistory={receiveHistory} />}
         {!generalConversation && (catalogError || !!catalog?.errors.length) && <div role="alert" className="storage-error">{catalogError || catalog?.errors.join(' ')} <Button size="sm" disabled={catalogLoading} onClick={() => void reloadCatalog().catch(() => {})}>Retry</Button></div>}
         {graphErrors[session.id] && <div role="alert" className="storage-error">{graphErrors[session.id]} <Button size="sm" onClick={() => setRefreshVersion(current => current + 1)}>Retry</Button></div>}

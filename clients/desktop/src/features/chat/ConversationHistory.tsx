@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { type EventPage, type Session, type SessionResponse } from '../../engine';
 import { ConversationEvents } from './ConversationEvents';
 import { HistoryLoader } from './HistoryLoader';
@@ -10,7 +10,19 @@ import { readConversationWindow, subscribeScope } from './scopedConnection';
 import { Button } from '../../design-system/Button';
 import { isHistoryVisible, useHistoryVisibility } from './useHistoryVisibility';
 
-export function ConversationHistory({ session: incoming, subagents, working, label, empty, onSnapshot, onEventChange, onAskSide, onOpenSubagent }: {
+export type ConversationHistoryHandle = { revealMessage: (id: string) => void };
+
+function atTail(root: HTMLElement, session: Session) {
+  return !session.history?.hasNewer && root.scrollHeight - root.scrollTop - root.clientHeight < 24;
+}
+
+function scrollHistory(root: HTMLElement, top: number) {
+  root.scrollTo({ top });
+  root.dispatchEvent(new Event('klm:history-position'));
+}
+
+export function ConversationHistory({ ref, session: incoming, subagents, working, label, empty, onSnapshot, onEventChange, onAskSide, onOpenSubagent }: {
+  ref?: Ref<ConversationHistoryHandle>;
   session: Session;
   subagents?: Session[];
   working: boolean;
@@ -24,6 +36,8 @@ export function ConversationHistory({ session: incoming, subagents, working, lab
 }) {
   const history = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const reveal = useRef<string | undefined>(undefined);
+  useImperativeHandle(ref, () => ({ revealMessage: id => { reveal.current = id; } }), []);
   const visible = useHistoryVisibility(history, incoming.id);
   // Each mounted reader owns its paged window. The shared session stays a live
   // metadata/tail source; scrolling here never moves another reader's window.
@@ -50,7 +64,7 @@ export function ConversationHistory({ session: incoming, subagents, working, lab
     current.current = next; setWindow(next);
   }
   useLayoutEffect(() => { restore.current?.(); restore.current = undefined; }, [session.events]);
-  useLayoutEffect(() => { setWindow(undefined); restore.current = undefined; following.current = true; readFailed.current = false; setReadError(''); if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [incoming.id]);
+  useLayoutEffect(() => { setWindow(undefined); restore.current = undefined; reveal.current = undefined; following.current = true; readFailed.current = false; setReadError(''); if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [incoming.id]);
   useLayoutEffect(() => {
     // Adopt only the initial hydrated page. Later shared tail refreshes are
     // metadata inputs, never replacements for this reader's current window.
@@ -84,14 +98,48 @@ export function ConversationHistory({ session: incoming, subagents, working, lab
     return () => { controller.abort(); clearTimeout(timer); unsubscribe(); };
   }, [session.id, !!owned, visible]);
   useLayoutEffect(() => {
-    if (visible && following.current && history.current) {
-      history.current.scrollTo({ top: history.current.scrollHeight });
-      history.current.dispatchEvent(new Event('klm:history-position'));
+    const root = history.current;
+    if (!visible || !root) return;
+    const id = reveal.current;
+    if (id) {
+      const contains = (view: Session) => view.events.some(event => event.id === id && event.type === 'user');
+      if (contains(session)) {
+        const message = root.querySelector<HTMLElement>(`:scope > .conversation-events > [data-history-anchor="${CSS.escape(id)}"]`);
+        if (message) {
+          reveal.current = undefined;
+          const top = message.getBoundingClientRect().top - root.getBoundingClientRect().top;
+          scrollHistory(root, root.scrollTop + top - parseFloat(getComputedStyle(root).paddingTop || '0'));
+          following.current = atTail(root, session);
+          return;
+        }
+      } else if (incoming.history && contains(incoming)) {
+        // The shared tail can contain the send even while this reader owns a
+        // disjoint older page. Jump only after the exact message is present.
+        root.querySelectorAll<HTMLElement>('[data-history-space]').forEach(space => { space.style.height = '0px'; });
+        following.current = false;
+        current.current = incoming;
+        setWindow(incoming);
+        return;
+      }
     }
-  }, [session.events, session.updatedAt, session.history?.total, !!session.history, working, visible]);
+    if (following.current && !session.history?.hasNewer) scrollHistory(root, root.scrollHeight);
+  }, [session.events, incoming.events, session.updatedAt, session.history?.total, !!session.history, working, visible]);
+  useLayoutEffect(() => {
+    const root = history.current;
+    if (!root || !visible || typeof ResizeObserver === 'undefined') return;
+    let height = root.clientHeight;
+    // A growing/shrinking composer changes the viewport without a new event.
+    const observer = new ResizeObserver(() => {
+      const next = root.clientHeight;
+      if (next === height) return;
+      height = next;
+      if (next && following.current && !current.current.history?.hasNewer) scrollHistory(root, root.scrollHeight);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [session.id, visible]);
   return <div className="chat-history" ref={history} role="log" tabIndex={0} aria-label={label} aria-live="polite" style={{ overflowAnchor: 'none' }} onScroll={event => {
-    const element = event.currentTarget;
-    following.current = !session.history?.hasNewer && element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+    following.current = atTail(event.currentTarget, session);
   }}>
     <HistoryLoader key={`history-loader/${session.id}`} session={session} onPage={page} active={visible} />
     {!session.history && !session.events.length
