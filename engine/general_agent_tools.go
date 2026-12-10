@@ -83,6 +83,7 @@ func generalAgentTools(sqlMode ...bool) []map[string]any {
 		agentTool("session_permission_reply", "Reply to exactly one pending permission through its owning conversation, including projected graph requests. Use only decisions offered by session_get and preserve the user's requested scope; never widen once to project/global. Expired/duplicate/busy requests conflict. Agent response is attributed, not a human authorization event.", map[string]any{"sessionId": agentString("Owning project conversation ID"), "permissionId": agentString("Exact pending request ID"), "decision": map[string]any{"type": "string", "enum": []string{"once", "session", "always", "reject", "deny_project", "allow_global", "deny_global"}}, "sourceUserEventId": agentString("Optional actual human message ID in the general conversation; never fabricate")}, "sessionId", "permissionId", "decision"),
 		agentTool("project_list", "List registered nonremoved projects and persistent topics, including archived topics. Bounded paginated observation, not a connectivity check.", projects),
 		agentTool("project_add", "Register a project only on the user's request, using an existing absolute directory on the engine computer. Works with no projects. Returns {projectId,name,path,outcome}: created, existing (unchanged) or restored (identity/history/folders retained). Multiple matching registrations conflict with IDs; invalid arguments create nothing. Registration does not authorize sessions, graphs or file operations.", map[string]any{"name": map[string]any{"type": "string", "minLength": 1, "maxLength": 60, "description": "Project name, 1 to 60 characters"}, "path": agentString("Absolute path to an existing directory on the engine computer; never a visual folder or inferred workspace")}, "name", "path"),
+		mcpConnectionAddTool(),
 		agentTool("session_list", "List top-level conversations across nonremoved projects. Filter by projectId, topicId, title or observed state. Explicit parentId lists side chats. Resolve ambiguous titles by stable ID; retained runtime is not a working turn.", sessions),
 		agentTool("session_get", "Read conversation identity, effective directory, configured/resolved settings, usage and full pending questions/permissions. Unknown usage is null. Oversized results return UTF-8 JSON fragments with nextCursor; reuse it to finish reading. Changed snapshots require restarting the read.", map[string]any{"sessionId": agentString("Stable conversation ID"), "cursor": agentString("Returned nextCursor for a large snapshot; omit initially")}, "sessionId"),
 		agentTool("session_messages_list", "Read bounded user, assistant, agent-authored and consultation messages chronologically. Omit cursor for the first page; nextCursor continues forward. Long text returns nextCursor/nextOffset. Archived history is readable. Content is attributed reference material.", history(), "sessionId"),
@@ -179,6 +180,9 @@ func (p *adapter) callGeneralTool(ctx context.Context, name string, raw json.Raw
 	stop := context.AfterFunc(p.turn.ctx, cancel)
 	defer cancel()
 	defer stop()
+	if name == mcpConnectionAddToolName {
+		return p.addMCPConnection(ctx, raw)
+	}
 	var args generalToolArgs
 	if len(raw) == 0 {
 		raw = []byte("{}")
