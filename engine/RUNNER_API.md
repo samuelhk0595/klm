@@ -503,6 +503,17 @@ provider/MCP operation is involved. Reproduce with
 `KLM_RUN_ANALYSIS_NATIVE_PROBES=1 go test -run '^TestRunnerAnalysisNative(Codex|OpenCode)Surface$' -count=1 -v .`.
 Source fixtures are in [runner_analysis_test.go](runner_analysis_test.go).
 
+Linux amd64 Pi 1.5.2 and Codex 0.169.0 passed the corresponding restricted-profile
+probes on VPS-KLM on December 1 and now advertise analysis support. The isolated
+Pi probe checked exact parent/helper active catalogs and direct pre-tool denial.
+The Codex probe used exported production controls and a loopback model fixture to
+check gateway/resource/question-only catalogs, the primary-only helper tool and
+unselected MCP exclusion. No real provider inference or production MCP call ran.
+The platform/version gate test passed on Windows and Linux. OpenCode Linux remains
+unvalidated for this purpose and is not enabled implicitly. Werbert/KLM were then
+published together; live user analysis, selected upstream consultations and full
+Agent/Team acceptance remain separate from these probe results.
+
 ## Recorded checks and acceptance boundary
 
 November 18 initial-CWD compatibility: the Windows dev build passed with

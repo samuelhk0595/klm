@@ -100,7 +100,7 @@ try {
       assert(!['project-fixture', 'codex-fixture', 'user-fixture', 'find-skills'].some(name => text.includes(name)));
       if (controls) {
         const names = capturedModel.tools?.map(tool => tool.name ?? tool.type) ?? [];
-        assert(!names.some(name => /spawn_agent|send_input|resume_agent|close_agent|skill_search/.test(name)), 'Unmanaged discovery/delegation/lifecycle tool exposed');
+        assert(!names.some(name => /spawn_agent|send_input|resume_agent|close_agent|create_goal|update_goal|get_goal|skill_search/.test(name)), 'Unmanaged discovery/delegation/lifecycle tool exposed');
         if (process.argv.includes('--analysis')) assert(!names.some(name => /shell|exec_command|write_stdin|apply_patch|read_file|view_image|js_repl|python|web_search/.test(name)), 'Native execution/file tool exposed to analysis');
         if (process.argv.includes('--analysis')) assert.equal(names.includes('subagent_run'), !!dynamicSpec, 'Owned helper dynamic tool must exist only on the primary analyzer');
       }
