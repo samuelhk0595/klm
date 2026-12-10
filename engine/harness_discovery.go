@@ -22,9 +22,29 @@ import (
 type harnessRecipe struct{ ID, Name, Package, Version string }
 
 var harnessRecipes = []harnessRecipe{
-	{"pi", "Pi", "@earendil-works/pi-coding-agent", "0.85.1"},
+	{"pi", "Pi", "@earendil-works/pi-coding-agent", managedHarnessTarget("0.85.1", "1.5.2")},
 	{"opencode", "OpenCode", "opencode-ai", "1.18.35"},
-	{"codex", "Codex", "@openai/codex", "0.153.4"},
+	{"codex", "Codex", "@openai/codex", managedHarnessTarget("0.153.4", "0.169.0")},
+}
+
+// Newer profiles have native Linux probe evidence. Keep the previously validated
+// Windows targets and accept the older profiles during Linux upgrades.
+func managedHarnessTarget(previous, linux string) string {
+	if runtime.GOOS == "linux" {
+		return linux
+	}
+	return previous
+}
+
+func managedHarnessVersion(id, version string) bool {
+	recipe, ok := harnessRecipeFor(id)
+	if !ok || version == "" {
+		return false
+	}
+	if version == recipe.Version {
+		return true
+	}
+	return id == "pi" && version == "0.85.1" || id == "codex" && version == "0.153.4"
 }
 
 func harnessRecipeFor(id string) (harnessRecipe, bool) {
@@ -412,7 +432,7 @@ func discoverWithNode(ctx context.Context, n nodeInstallation) ([]Harness, map[s
 		if b.path != "" {
 			h.InstalledVersion = binaryVersion(ctx, b)
 			h.Available = h.InstalledVersion != ""
-			h.Compatible = h.InstalledVersion == recipe.Version
+			h.Compatible = managedHarnessVersion(recipe.ID, h.InstalledVersion)
 		}
 		if h.Available {
 			binaries[recipe.ID] = b
