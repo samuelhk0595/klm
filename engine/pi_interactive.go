@@ -155,7 +155,7 @@ func (p *adapter) runPi(b binary, cwd, text string) (err error) {
 			cleanup()
 			return assetErr
 		}
-		bridgeConfig, _ := json.Marshal(map[string]any{"runner": p.turn.runner != nil, "url": p.bridge.url, "token": p.bridge.token, "libraryUrl": p.bridge.libraryURL, "libraryToken": p.bridge.libraryToken, "graphNode": p.graphNode(), "delegation": p.delegation != nil, "nativeSubagents": children != nil, "nativeSubagentPath": childExtension, "tools": p.bridgeTools(), "toolTimeoutMs": linkedToolClientTimeout.Milliseconds()})
+		bridgeConfig, _ := json.Marshal(map[string]any{"runner": p.runnerContext() != nil, "sessionAnalysis": p.sessionAnalysis(), "url": p.bridge.url, "token": p.bridge.token, "libraryUrl": p.bridge.libraryURL, "libraryToken": p.bridge.libraryToken, "graphNode": p.graphNode(), "delegation": p.delegation != nil, "nativeSubagents": children != nil, "nativeSubagentPath": childExtension, "tools": p.bridgeTools(), "toolTimeoutMs": linkedToolClientTimeout.Milliseconds()})
 		configPath := filepath.Join(extensionDir, "catalog.json")
 		if writeErr := os.WriteFile(configPath, bridgeConfig, 0600); writeErr != nil {
 			cleanup()

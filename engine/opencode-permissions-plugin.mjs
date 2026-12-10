@@ -1,6 +1,10 @@
 // Owned tool preflight. Native restrictions still apply outside YOLO mode.
 const permissionConfig = /*KLM_PERMISSION_CONFIG*/{};
 export default async function (context) {
+	const analysisAllowed = new Set(permissionConfig.analysisTools ?? []);
+	const analysisNativeTools = ['bash','shell','powershell','read','write','edit','apply_patch','glob','grep','list','ls','find','task','subagent','subagent_run','skill','webfetch','websearch','codesearch','todowrite','todoread','batch','lsp','plan_enter','plan_exit'];
+	const analysisToolMap = () => ({...Object.fromEntries(analysisNativeTools.map(name => [name,false])),...Object.fromEntries([...analysisAllowed].map(name => [name,true]))});
+	const runnerDenied = name => permissionConfig.runner && ['bash', 'shell', 'powershell', 'task', 'subagent', ...(permissionConfig.analysisParent ? [] : ['subagent_run'])].includes(name);
   const hooks = await graphPlugin(context);
   async function steeringRPC(method, params) {
     const response = await fetch(permissionConfig.url, {
@@ -18,7 +22,8 @@ export default async function (context) {
     ...hooks,
     'chat.message': async (input, output) => {
       await hooks['chat.message']?.(input, output);
-      if (permissionConfig.runner) output.message.tools = { ...output.message.tools, bash: false, shell: false, powershell: false, task: false, subagent: false, subagent_run: false };
+      if (permissionConfig.runner) output.message.tools = { ...output.message.tools, bash: false, shell: false, powershell: false, task: false, subagent: false, subagent_run: permissionConfig.analysisParent === true };
+      if (permissionConfig.sessionAnalysis) output.message.tools = { ...output.message.tools, ...analysisToolMap() };
     },
     "experimental.chat.messages.transform": async (input, output) => {
       await hooks["experimental.chat.messages.transform"]?.(input, output);
@@ -47,7 +52,7 @@ export default async function (context) {
       await steeringRPC("klm/steering/consumed", { sessionID, batchID: batch.batchID });
     },
     "tool.execute.before": async (input, output) => {
-      if (permissionConfig.runner && ['bash', 'shell', 'powershell', 'task', 'subagent', 'subagent_run'].includes(input.tool)) throw new Error('Native execution bypass is disabled for this captured external role.');
+      if (runnerDenied(input.tool) || permissionConfig.sessionAnalysis && !analysisAllowed.has(input.tool)) throw new Error('Tool is outside the captured execution purpose.');
       const response = await fetch(permissionConfig.url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + permissionConfig.token },
@@ -80,12 +85,22 @@ export default async function (context) {
         await steeringRPC("klm/library/opencode/ready", {});
       }
       if (permissionConfig.runner) {
-        const deny = { bash: 'deny', shell: 'deny', powershell: 'deny', task: 'deny', subagent: 'deny', subagent_run: 'deny' };
+        const deny = { bash: 'deny', shell: 'deny', powershell: 'deny', task: 'deny', subagent: 'deny', subagent_run: permissionConfig.analysisParent ? 'allow' : 'deny' };
         config.permission = { ...config.permission, ...deny };
         config.tools = { ...config.tools, ...Object.fromEntries(Object.keys(deny).map(name => [name, false])) };
         for (const agent of Object.values(config.agent ?? {})) {
           agent.permission = { ...agent.permission, ...deny };
           agent.tools = { ...agent.tools, ...Object.fromEntries(Object.keys(deny).map(name => [name, false])) };
+        }
+      }
+      if (permissionConfig.sessionAnalysis) {
+        const permission = { '*':'deny', 'klm_linked_*':'deny', ...Object.fromEntries([...analysisAllowed].map(name => [name,'allow'])) };
+        const tools = analysisToolMap();
+        config.permission = permission; config.tools = tools;
+        for (const [name,agent] of Object.entries(config.agent ?? {})) {
+          const root = name === (config.default_agent ?? 'build');
+          agent.permission = root ? {...permission,'klm_linked_*':'allow'} : {'*':'deny','klm_linked_*':'deny'};
+          agent.tools = root ? {...tools} : {'*':false};
         }
       }
     },

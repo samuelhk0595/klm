@@ -159,9 +159,11 @@ func (a *app) runnerToolReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		OperationID string          `json:"operation_id"`
-		Result      json.RawMessage `json:"result"`
-		IsError     bool            `json:"is_error"`
+		OperationID     string          `json:"operation_id"`
+		Result          json.RawMessage `json:"result"`
+		IsError         bool            `json:"is_error"`
+		SourceSessionID string          `json:"source_session_id,omitempty"`
+		AnalysisHelper  *bool           `json:"analysis_helper,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -193,6 +195,9 @@ func (a *app) runnerToolReply(w http.ResponseWriter, r *http.Request) {
 		}
 		if execution.IntegrationID != owner {
 			return sql.ErrNoRows
+		}
+		if body.SourceSessionID != "" && body.SourceSessionID != call.SourceSessionID || body.AnalysisHelper != nil && *body.AnalysisHelper != call.AnalysisHelper {
+			return controlError(409, "Application reply helper identity does not match the persisted native call.")
 		}
 		if strings.HasPrefix(call.Name, "__mcp/") {
 			return controlError(409, "Library effect results are engine-owned.")
@@ -386,6 +391,9 @@ func (s *runnerService) stopOwned(execution runnerExecution, t *turn) {
 	if failure == nil && execution.Kind == "coordinator" {
 		_ = s.scheduleLocked(execution.ID)
 	}
+	if failure == nil {
+		s.cleanupAnalysisScratch(execution.ID)
+	}
 }
 
 func (a *app) runnerHistory(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +422,9 @@ func (a *app) runnerHistorySession(r *http.Request, execution runnerExecution) (
 	}
 	var found bool
 	err := a.store.readers.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM runner_generations WHERE execution_id=? AND session_id=?)`, execution.ID, id).Scan(&found)
+	if err == nil && !found && execution.Applied.Purpose == runnerAnalysisPurpose {
+		err = a.store.readers.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM data_delegation_invocations i JOIN runner_generations g ON g.session_id=i.x_parentSessionId WHERE g.execution_id=? AND i.x_childSessionId=?)`, execution.ID, id).Scan(&found)
+	}
 	if err == nil && !found {
 		err = sql.ErrNoRows
 	}
@@ -449,6 +460,7 @@ func (a *app) runnerRequestReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var execution runnerExecution
+	var requestSessionID string
 	var nativeID, kind, state string
 	var receipt runnerOperation
 	encoded, _ := json.Marshal(body)
@@ -505,7 +517,26 @@ func (a *app) runnerRequestReply(w http.ResponseWriter, r *http.Request) {
 		if err := st.runnerGroupOpen(execution.IntegrationID, execution.ProjectID, execution.InstanceKey); err != nil {
 			return err
 		}
-		if err := a.validateRunnerAnswerLocked(execution.SessionID, nativeID, kind, body.Answer); err != nil {
+		requestSessionID = execution.SessionID
+		var requestBody []byte
+		if err := st.tx.QueryRowContext(st.ctx, `SELECT body FROM runner_requests WHERE id=?`, r.PathValue("requestId")).Scan(&requestBody); err != nil {
+			return err
+		}
+		var requestMeta struct {
+			SourceSessionID string `json:"source_session_id"`
+		}
+		if err := json.Unmarshal(requestBody, &requestMeta); err != nil {
+			return err
+		}
+		if requestMeta.SourceSessionID != "" {
+			requestSessionID = requestMeta.SourceSessionID
+		}
+		if requestSessionID != execution.SessionID {
+			if err := runnerEvidenceOwned(st.ctx, st.tx, execution.ID, requestSessionID); err != nil {
+				return err
+			}
+		}
+		if err := a.validateRunnerAnswerLocked(requestSessionID, nativeID, kind, body.Answer); err != nil {
 			return err
 		}
 		if _, err := st.tx.ExecContext(st.ctx, `UPDATE runner_requests SET state='reply_recorded',reply=? WHERE id=? AND reply IS NULL`, protectedReply, r.PathValue("requestId")); err != nil {
@@ -525,6 +556,8 @@ func (a *app) runnerRequestReply(w http.ResponseWriter, r *http.Request) {
 	}
 	request := r.Clone(r.Context())
 	request.Body = http.NoBody
+	// Managed child requests are replied through their owning parent; the existing
+	// native request router resolves the exact child callback from that ownership.
 	request.SetPathValue("id", execution.SessionID)
 	request.Body = ioBody(body.Answer)
 	recorder := httptest.NewRecorder()

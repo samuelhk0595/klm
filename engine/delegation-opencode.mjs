@@ -7,13 +7,14 @@ const config = /*KLM_DELEGATION_CONFIG*/{};
 export default async function(context) {
     if (!config.enabled) return {};
     const eligible = delegationParentEligible(config.parentRole);
+    const leafForbidden = name => delegationLeafForbidden(name) && !(config.scopedTools ?? []).includes(name);
     const transport = eligible ? createDelegationTransport(config) : undefined;
     if (transport) await transport.ensureReady(); // Replacement attested before native suppression.
     const calls = new Map();
     const key = (session, operation) => session + '\0' + operation;
     const suppress = message => {
       message.tools = { ...message.tools, task: false, ...(eligible ? {} : { subagent_run: false }) };
-      if (!eligible) for (const name of Object.keys(message.tools)) if (delegationLeafForbidden(name)) message.tools[name] = false;
+      if (!eligible) for (const name of Object.keys(message.tools)) if (leafForbidden(name)) message.tools[name] = false;
     };
     return {
       ...(eligible ? { tool: { [delegationMetadata.name]: {
@@ -52,7 +53,7 @@ export default async function(context) {
       'chat.message': async (_input, output) => suppress(output.message),
       'tool.definition': async (input, output) => { if (eligible && input.toolID === delegationMetadata.name) output.jsonSchema = delegationMetadata.schema; },
       'tool.execute.before': async (input, output) => {
-        if (input.tool === 'task' || input.tool === 'subagent' || !eligible && delegationLeafForbidden(input.tool)) throw new Error('Native/nested delegation is unavailable.');
+        if (input.tool === 'task' || input.tool === 'subagent' || !eligible && leafForbidden(input.tool)) throw new Error('Native/nested delegation is unavailable.');
         await transport?.gate(input.tool);
         if (eligible && input.tool === delegationMetadata.name) {
           const callKey = key(input.sessionID, output.args?.operationId);

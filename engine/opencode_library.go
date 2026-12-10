@@ -748,6 +748,9 @@ func (p *adapter) verifyOpenCodeLibrary(h *openCodeHTTP) error {
 					action = rule.Action
 				}
 			}
+			if p.sessionAnalysis() {
+				expected = false
+			}
 			if (action == "allow") != expected {
 				return errors.New("OpenCode effective skill permissions do not match the captured Library selection.")
 			}

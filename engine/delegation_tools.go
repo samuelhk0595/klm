@@ -89,9 +89,9 @@ type DelegationAdmissionReceipt struct {
 
 type DelegationWaitRequest struct {
 	NativeCallID string `json:"nativeCallId"`
-	BatchID  string `json:"batchId"`
-	Revision string `json:"revision"`
-	WaitMS   int    `json:"waitMs"` // 0..8000; <=10s client deadline
+	BatchID      string `json:"batchId"`
+	Revision     string `json:"revision"`
+	WaitMS       int    `json:"waitMs"` // 0..8000; <=10s client deadline
 }
 
 type DelegationWaitReply struct {
@@ -257,7 +257,7 @@ func delegationDispatchSlots(running int) (int, error) {
 }
 
 func delegationParentRole(role string) bool {
-	return role == "" || role == sessionRoleSideAgent || role == sessionRoleGeneralAgent || role == "graph_node"
+	return role == "" || role == sessionRoleSideAgent || role == sessionRoleGeneralAgent || role == "graph_node" || role == runnerAnalysisRole
 }
 
 // Version 1 is persisted in new Codex native histories. Change by an explicit

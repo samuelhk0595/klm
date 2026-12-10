@@ -5,8 +5,13 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
 
 const binary = resolve(process.argv[2]);
+const controlsAt = process.argv.indexOf('--controls');
+const controls = controlsAt >= 0 ? JSON.parse(await readFile(resolve(process.argv[controlsAt + 1]), 'utf8')) : null;
+const specAt = process.argv.indexOf('--dynamic-spec');
+const dynamicSpec = specAt >= 0 ? JSON.parse(await readFile(resolve(process.argv[specAt + 1]), 'utf8')) : null;
 const root = await mkdtemp(join(tmpdir(), 'klm-codex-library-'));
 let capturedModel;
 let modelArrived;
@@ -54,6 +59,7 @@ try {
     '-c', `model_providers.klm_fixture={name="Fixture",base_url="http://127.0.0.1:${process.argv.includes('--model-surface') ? gateway.address().port : 9}/v1",wire_api="responses",requires_openai_auth=false}`,
     '-c', `mcp_servers={klm_linked={url="http://127.0.0.1:${gateway.address().port}/mcp",enabled=true}}`,
     ...(process.argv.includes('--disable-known') ? ['-c', `mcp_servers.unselected_user={command=${q(process.execPath)},enabled=false}`, '-c', `mcp_servers.unselected_project={command=${q(process.execPath)},enabled=false}`] : []),
+     ...(controls ? Object.entries(controls).flatMap(([group, values]) => typeof values !== 'object' ? ['-c', `${group}=${JSON.stringify(values)}`] : Object.entries(values).flatMap(([key, value]) => ['-c', `${group}.${key}=${typeof value === 'object' ? `{${Object.entries(value).map(([name, v]) => `${name}=${JSON.stringify(v)}`).join(',')}}` : JSON.stringify(value)}`])) : []),
     'app-server', '--listen', 'stdio://',
   ];
   child = spawn(binary, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -70,16 +76,19 @@ try {
   const skills = await call('skills/list', { cwds: [cwd], forceReload: true });
   console.log('Native skills/list:', skills.data?.flatMap(group => group.skills.map(skill => ({ name: skill.name, enabled: skill.enabled, scope: skill.scope }))));
   if (process.argv.includes('--disable-known') || process.argv.includes('--thread-projection')) {
-    const params = { cwd, ephemeral: true, approvalPolicy: 'on-request', sandbox: 'read-only' };
+     const params = { cwd, ephemeral: true, approvalPolicy: 'on-request', sandbox: 'read-only' };
+     if (dynamicSpec) params.dynamicTools = [dynamicSpec];
     if (process.argv.includes('--thread-projection')) {
       const servers = Object.fromEntries(Object.keys(config.config.mcp_servers ?? {}).map(name => [name, { command: process.execPath, enabled: false }]));
       servers.klm_linked = { url: `http://127.0.0.1:${gateway.address().port}/mcp`, enabled: true };
-      params.config = { mcp_servers: servers };
+      params.config = { ...(controls ?? {}), mcp_servers: servers };
     }
     const thread = await call('thread/start', params);
     console.log('Thread initialized without model turn:', !!thread.thread?.id);
     const inventory = await call('mcpServerStatus/list', { threadId: thread.thread.id, limit: 100 });
     console.log('Thread MCP inventory:', (inventory.data ?? []).map(server => ({ name: server.name, tools: Object.keys(server.tools ?? {}) })));
+    assert((inventory.data ?? []).some(server => server.name === 'klm_linked' && Object.hasOwn(server.tools ?? {}, 'fixture_selected')));
+    assert((inventory.data ?? []).filter(server => server.name !== 'klm_linked').every(server => Object.keys(server.tools ?? {}).length === 0));
     if (process.argv.includes('--model-surface')) {
       await call('turn/start', { threadId: thread.thread.id, input: [{ type: 'text', text: 'Reply fixture-only. Do not execute tools.' }] });
       await Promise.race([modelRequest, new Promise((_, reject) => setTimeout(() => reject(new Error('Local inference fixture did not receive the model surface')), 12000))]);
@@ -87,10 +96,19 @@ try {
       console.log('Model surface retained project instructions:', text.includes('PROJECT_INSTRUCTION_SENTINEL'));
       console.log('Model surface includes unselected skill metadata:', ['project-fixture', 'codex-fixture', 'user-fixture', 'find-skills'].filter(name => text.includes(name)));
       console.log('Native tool names:', capturedModel.tools?.map(tool => tool.name ?? tool.type));
+      assert(text.includes('PROJECT_INSTRUCTION_SENTINEL'));
+      assert(!['project-fixture', 'codex-fixture', 'user-fixture', 'find-skills'].some(name => text.includes(name)));
+      if (controls) {
+        const names = capturedModel.tools?.map(tool => tool.name ?? tool.type) ?? [];
+        assert(!names.some(name => /spawn_agent|send_input|resume_agent|close_agent|skill_search/.test(name)), 'Unmanaged discovery/delegation/lifecycle tool exposed');
+        if (process.argv.includes('--analysis')) assert(!names.some(name => /shell|exec_command|write_stdin|apply_patch|read_file|view_image|js_repl|python|web_search/.test(name)), 'Native execution/file tool exposed to analysis');
+        if (process.argv.includes('--analysis')) assert.equal(names.includes('subagent_run'), !!dynamicSpec, 'Owned helper dynamic tool must exist only on the primary analyzer');
+      }
     }
   }
   let started = false; try { await readFile(marker); started = true; } catch {}
   console.log('Unselected process started:', started);
+  assert.equal(started, false);
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) { child.kill(); await new Promise(resolve => child.once('close', resolve)); }
   await new Promise(resolve => gateway.close(resolve));

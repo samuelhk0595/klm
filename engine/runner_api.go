@@ -12,6 +12,7 @@ import (
 )
 
 func (a *app) runnerRoutes(mux *http.ServeMux) {
+	a.runnerEvidenceRoutes(mux)
 	mux.HandleFunc("GET /api/runner/capabilities", a.runnerCapabilities)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-fields", a.runnerIssueFieldsHTTP)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-field-organizations", a.runnerIssueFieldsHTTP)
@@ -178,6 +179,10 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 		return
 	}
 	if body.PreparationID == "" {
+		if body.Capture.Purpose == runnerAnalysisPurpose {
+			fail(w, 400, "Session analysis requires an immutable preparation and owned scratch directory.")
+			return
+		}
 		project.Folder, err = runnerCanonicalDirectory(project.Folder)
 		if err != nil {
 			sqlHTTPError(w, err)
@@ -277,6 +282,9 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 				return err
 			}
 			session := Session{ID: execution.SessionID, Origin: runnerOrigin, IntegrationID: owner, RunnerID: execution.ID, Role: "runner_" + kind, ProjectID: project.ID, Title: "External execution", Harness: capture.Harness, Model: capture.Model, Effort: capture.Effort, YOLO: true, Status: "idle", ExecutionCWD: project.Folder, CreatedAt: now(), UpdatedAt: now(), Capabilities: ConversationCapabilities{Desired: capture.Selection}}
+			if capture.Purpose == runnerAnalysisPurpose {
+				session.Role = runnerAnalysisRole
+			}
 			if err := st.createSession(session, a.dir); err != nil {
 				return err
 			}
@@ -308,6 +316,22 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 }
 
 func (a *app) validateRunnerCapture(ctx context.Context, capture runnerCapture, project Project) (runnerCapture, error) {
+	if capture.Purpose != "" && capture.Purpose != runnerAnalysisPurpose {
+		return capture, controlError(400, "Unknown captured runner purpose.")
+	}
+	if capture.Purpose == runnerAnalysisPurpose {
+		if err := a.checkSessionAnalysisAdapter(capture.Harness); err != nil {
+			return capture, err
+		}
+		if capture.ConfigurationGate {
+			return capture, controlError(400, "Session analysis captures are immutable.")
+		}
+		for _, tool := range capture.Manifest {
+			if analysisReservedTool(str(tool, "name")) {
+				return capture, controlError(400, "Analysis manifest contains a native execution or reserved asset tool.")
+			}
+		}
+	}
 	if capture.Model == "" || !managedLibraryHarness(capture.Harness) {
 		return capture, controlError(400, "Choose an explicit supported harness and model.")
 	}
