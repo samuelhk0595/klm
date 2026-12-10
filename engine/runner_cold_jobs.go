@@ -33,6 +33,12 @@ func (a *app) reconcileRunnerJobs(ctx context.Context, execution *runnerExecutio
 		return err
 	}
 	for _, job := range jobs {
+		a.runner.mu.Lock()
+		live := a.runner.jobs[job.ID] != nil
+		a.runner.mu.Unlock()
+		if live {
+			continue
+		}
 		if job.Domain == nil {
 			execution.RecoveryBlocked = "owned_job_domain_missing"
 			continue

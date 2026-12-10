@@ -171,6 +171,7 @@ func (a *app) runnerToolReply(w http.ResponseWriter, r *http.Request) {
 	encoded, _ := json.Marshal(body)
 	digest := revision(append([]byte("tool/"+r.PathValue("callId")+"/"), encoded...))
 	var receipt runnerOperation
+	var recoveryExecutionID string
 	a.mu.Lock()
 	err = a.writeSQLLocked(r.Context(), func(st *sqliteSessionTx) error {
 		var err error
@@ -196,6 +197,7 @@ func (a *app) runnerToolReply(w http.ResponseWriter, r *http.Request) {
 		if execution.IntegrationID != owner {
 			return sql.ErrNoRows
 		}
+		recoveryExecutionID = execution.ID
 		if body.SourceSessionID != "" && body.SourceSessionID != call.SourceSessionID || body.AnalysisHelper != nil && *body.AnalysisHelper != call.AnalysisHelper {
 			return controlError(409, "Application reply helper identity does not match the persisted native call.")
 		}
@@ -233,6 +235,7 @@ func (a *app) runnerToolReply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.runner.mu.Unlock()
+	a.runner.signalRecovery(recoveryExecutionID)
 	respond(w, 202, receipt)
 }
 

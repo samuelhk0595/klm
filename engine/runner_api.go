@@ -48,6 +48,7 @@ func (a *app) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/runner/conversations/{runnerId}/configuration", a.runnerConfiguration)
 	mux.HandleFunc("POST /api/runner/conversations/{runnerId}/stop", a.runnerStopHTTP)
 	mux.HandleFunc("POST /api/runner/work/{runnerId}/cancel", a.runnerStopHTTP)
+	mux.HandleFunc("POST /api/runner/work/{runnerId}/resume", a.runnerResumeHTTP)
 	mux.HandleFunc("POST /api/runner/tool-calls/{callId}/reply", a.runnerToolReply)
 	mux.HandleFunc("POST /api/runner/tool-calls/{callId}/admit", a.runnerAdmitEffect)
 	mux.HandleFunc("POST /api/runner/requests/{requestId}/reply", a.runnerRequestReply)
@@ -472,6 +473,11 @@ func (a *app) runnerGet(w http.ResponseWriter, r *http.Request) {
 		sqlHTTPError(w, err)
 		return
 	}
+	effects, err := a.runner.unsettledEffects(r.Context(), execution.ID, "")
+	if err != nil {
+		sqlHTTPError(w, err)
+		return
+	}
 	var native nativeSession
 	err = a.store.readSnapshot(r.Context(), func(tx *sql.Tx) error {
 		var err error
@@ -485,7 +491,8 @@ func (a *app) runnerGet(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{
 		"execution": execution, "inputs": inputs, "requests": requests,
 		"attention_only": attention, "owned_jobs_running": jobs,
-		"native_context": map[string]string{"id": native.ID},
+		"unsettled_effects": effects,
+		"native_context":    map[string]string{"id": native.ID},
 	})
 }
 
