@@ -30,7 +30,8 @@ CREATE INDEX IF NOT EXISTS project_git_identity_order
 // Every writer sharing the Linux encryption key must use the same inventory.
 const existingProtectedCredentialsSQL = `SELECT EXISTS(SELECT 1 FROM data_mcp_credentials)
  OR EXISTS(SELECT 1 FROM runner_requests WHERE reply IS NOT NULL)
- OR EXISTS(SELECT 1 FROM project_git_identities)`
+ OR EXISTS(SELECT 1 FROM project_git_identities)
+ OR EXISTS(SELECT 1 FROM runner_project_onboarding WHERE protected_token_hash IS NOT NULL)`
 
 type GitIdentity struct {
 	ID        string `json:"id"`

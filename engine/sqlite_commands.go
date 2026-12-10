@@ -49,6 +49,15 @@ func (st *sqliteSessionTx) topic(projectID, id string) (Topic, string, error) {
 }
 
 func (st *sqliteSessionTx) registerProject(p Project, general bool, restoreID string) (Project, string, error) {
+	// A preparation made before cleanup must not publish a now-missing checkout.
+	folder, err := existingDirectory(p.Folder)
+	if err != nil {
+		return Project{}, "", controlError(400, "Folder must be an absolute existing directory.")
+	}
+	p.Folder = folder
+	if err := st.checkProjectCleanupGuards(p.Folder); err != nil {
+		return Project{}, "", err
+	}
 	var existing *Project
 	var restorePosition int64 = 1<<63 - 1
 	matches := []string{}

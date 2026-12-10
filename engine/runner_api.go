@@ -13,6 +13,7 @@ import (
 
 func (a *app) runnerRoutes(mux *http.ServeMux) {
 	a.runnerEvidenceRoutes(mux)
+	a.runnerProjectOnboardingRoutes(mux, projectGitIdentityVerifierForBuild())
 	mux.HandleFunc("GET /api/runner/capabilities", a.runnerCapabilities)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-fields", a.runnerIssueFieldsHTTP)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-field-organizations", a.runnerIssueFieldsHTTP)
