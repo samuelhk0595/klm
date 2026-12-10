@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -78,7 +80,7 @@ func TestRunnerGroupFenceSurvivesDelayedAdmission(t *testing.T) {
 }
 
 func TestRunnerColdReplyReconciliation(t *testing.T) {
-	a, execution := runnerRegressionApp(t, "worker")
+	a, execution := runnerRegressionApp(t, "worker", "pi")
 	if err := a.bindRunnerProjectGit(a.ctx, &execution); err != nil {
 		t.Fatal(err)
 	}
@@ -86,12 +88,30 @@ func TestRunnerColdReplyReconciliation(t *testing.T) {
 	execution.RecoveryPolicy = "resume_drained"
 	execution.ProcessesDrained = true
 	execution.InstanceKey = "reply-instance"
+	execution.Applied.Harness = "pi"
+	execution.Desired = execution.Applied
 	call := runnerToolCall{ID: "retained-call", ExecutionID: execution.ID, TurnID: execution.TurnID, NativeCallID: "native-call", Name: "retain_result", State: "admitted", Arguments: json.RawMessage(`{"file":"retained.txt"}`)}
 	if _, err := a.store.sessionTransaction(a.ctx, func(st *sqliteSessionTx) error {
 		if err := st.putRunnerExecution(execution); err != nil {
 			return err
 		}
-		if err := st.putRoot("native_sessions", execution.SessionID, nativeSession{ID: "original-native-thread"}); err != nil {
+		meta, err := st.sessionMeta(execution.SessionID)
+		if err != nil {
+			return err
+		}
+		meta.Harness = "pi"
+		if err := st.putSessionMeta(meta); err != nil {
+			return err
+		}
+		cwd, err := st.conversationDirectory(meta)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(t.TempDir(), "original.jsonl")
+		if err := os.WriteFile(path, runnerRawJSON(map[string]string{"type": "session", "id": "original-native-thread", "cwd": cwd}), 0600); err != nil {
+			return err
+		}
+		if err := st.putRoot("native_sessions", execution.SessionID, nativeSession{ID: "original-native-thread", Path: path}); err != nil {
 			return err
 		}
 		if err := a.runner.enqueueTx(st, execution, runnerInput{ID: "unknown-original", SourceKind: "application_event", SourceID: "original-source", Mode: "steer", Text: "original work"}); err != nil {
@@ -100,7 +120,7 @@ func TestRunnerColdReplyReconciliation(t *testing.T) {
 		if err := st.runnerInputState("unknown-original", "unknown"); err != nil {
 			return err
 		}
-		_, err := st.tx.Exec(`INSERT INTO runner_calls VALUES(?,?,?,?,?,?)`, call.ID, call.ExecutionID, call.TurnID, call.NativeCallID, "digest", runnerRawJSON(call))
+		_, err = st.tx.Exec(`INSERT INTO runner_calls VALUES(?,?,?,?,?,?)`, call.ID, call.ExecutionID, call.TurnID, call.NativeCallID, "digest", runnerRawJSON(call))
 		return err
 	}); err != nil {
 		t.Fatal(err)

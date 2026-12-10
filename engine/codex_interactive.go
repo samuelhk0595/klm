@@ -926,7 +926,7 @@ func (c *codexInteractive) frame(frame map[string]any) error {
 			}
 		}
 		if str(item, "type") == "userMessage" {
-			if err := c.p.runnerNativeInput(contentText(item["content"]), false); err != nil {
+			if err := c.p.runnerNativeInput(item["content"], false); err != nil {
 				return err
 			}
 			if clientID := str(item, "clientId"); clientID != "" {

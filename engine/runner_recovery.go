@@ -11,11 +11,20 @@ func (a *app) recoverRunnerExecutions(ctx context.Context) error {
 	return a.reconcileRunnerExecutions(ctx, false)
 }
 
-func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool) error {
-	rows, err := a.store.readers.QueryContext(ctx, `SELECT id,body FROM runner_executions
-		WHERE json_extract(CAST(body AS TEXT),'$.state') IN ('running','cancelling','configuring','capture_pending','waiting_jobs')
+func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool, targets ...string) error {
+	query := `SELECT id,body FROM runner_executions
+		WHERE (json_extract(CAST(body AS TEXT),'$.state') IN ('running','cancelling','configuring','capture_pending','waiting_jobs')
 		OR (json_extract(CAST(body AS TEXT),'$.state')='interrupted'
-		AND json_extract(CAST(body AS TEXT),'$.recovery_policy')='resume_drained')`)
+		AND json_extract(CAST(body AS TEXT),'$.recovery_policy')='resume_drained'))`
+	args := []any{}
+	if len(targets) > 0 {
+		query += ` AND id=?`
+		args = append(args, targets[0])
+	}
+	if onlyOpted {
+		query += ` AND json_extract(body,'$.state')='interrupted' AND json_extract(body,'$.recovery_policy')='resume_drained'`
+	}
+	rows, err := a.store.readers.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -43,6 +52,9 @@ func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool) err
 		if onlyOpted && execution.RecoveryPolicy != "resume_drained" {
 			continue
 		}
+		if onlyOpted && execution.State != "interrupted" {
+			continue
+		}
 		a.mu.Lock()
 		active := a.runs[execution.SessionID] != nil
 		a.mu.Unlock()
@@ -64,35 +76,38 @@ func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool) err
 		if cancelled && execution.Kind == "worker" {
 			execution.CancelRequested = true
 		}
+		if execution.State == "interrupted" && !cancelled {
+			eligible, err := a.runner.automaticRecoveryEligible(ctx, execution)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				continue
+			}
+		}
+		observed := execution
+		var proof runnerRecoveryProof
 		if execution.RecoveryPolicy == "resume_drained" {
-			if execution.RecoveryBlocked != "mcp_result_unknown" {
-				execution.RecoveryBlocked = ""
-			}
-			project, err := a.store.readProjectMeta(ctx, execution.ProjectID)
-			if err != nil {
-				return err
-			}
-			_, cwd, err := a.readSQLConversation(ctx, execution.SessionID)
-			if err != nil {
-				return err
-			}
-			if err := validateRunnerLaunchDirectory(project, cwd); err != nil {
-				execution.RecoveryBlocked = "workspace_unavailable"
-				message = err.Error()
-			}
 			if err := a.reconcileRunnerOwnership(ctx, &execution); err != nil {
 				return err
 			}
 			if err := a.reconcileRunnerJobs(ctx, &execution); err != nil {
 				return err
 			}
+			proof, err = a.runnerRecoveryProof(ctx, observed)
+			if err != nil {
+				return err
+			}
 		}
-		if _, err := a.store.sessionTransaction(ctx, func(st *sqliteSessionTx) error {
+		a.mu.Lock()
+		err = a.writeSQLLocked(ctx, func(st *sqliteSessionTx) error {
 			current, err := st.runnerExecution(execution.ID)
 			if err != nil {
 				return err
 			}
-			if current.TurnID != execution.TurnID {
+			boundaryChanged := current.TurnID != observed.TurnID || current.SessionID != observed.SessionID
+			versionChanged := current.Generation != observed.Generation || current.Revision != observed.Revision
+			if boundaryChanged || versionChanged || a.runs[current.SessionID] != nil {
 				return nil
 			}
 			if current.CancelRequested {
@@ -110,22 +125,35 @@ func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool) err
 				}
 			}
 			if execution.RecoveryPolicy == "resume_drained" && !cancelled {
-				if err := a.runner.recoverDrainedTx(st, &execution); err != nil {
+				if execution.State == "capture_pending" {
+					execution.State, execution.Error = "idle", ""
+					return st.putRunnerExecution(execution)
+				}
+				execution.State, execution.NativeWaiting = "interrupted", false
+				if err := a.runner.recoverDrainedTx(st, &execution, proof); err != nil {
 					return err
 				}
 				if execution.State == "idle" {
 					return st.putRunnerExecution(execution)
 				}
-				message = "Automatic continuation blocked: " + execution.RecoveryBlocked + ". Original inputs and effects were not replayed."
+				if execution.Error == "" {
+					execution.Error = runnerRecoveryMessage(execution.RecoveryBlocked)
+				}
+				return st.putRunnerExecution(execution)
 			}
 			if cancelled && (execution.InstanceKey != "" || execution.RecoveryPolicy == "resume_drained") {
 				state = "cancelling"
 			}
 			execution.State, execution.Error, execution.NativeWaiting = state, message, false
 			return st.putRunnerExecution(execution)
-		}); err != nil {
+		})
+		a.mu.Unlock()
+		if err != nil {
 			return err
 		}
+	}
+	if onlyOpted {
+		return nil
 	}
 	return a.store.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE runner_calls SET body=CAST(json_set(CAST(body AS TEXT),'$.state','cancelled') AS BLOB) WHERE json_extract(CAST(body AS TEXT),'$.name')='__capture_next_turn' AND json_extract(CAST(body AS TEXT),'$.state')='pending'`)
@@ -135,52 +163,94 @@ func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool) err
 
 // This intentionally admits only a durably drained original native context.
 // Abrupt owner loss, unknown jobs/effects and lost human callbacks stay explicit.
-func (s *runnerService) recoverDrainedTx(st *sqliteSessionTx, execution *runnerExecution) error {
-	if execution.RecoveryBlocked != "" {
-		return nil
-	}
-	if execution.ProjectGit == nil {
-		execution.RecoveryBlocked = "git_identity_capture_missing"
-		return nil
-	}
-	if !execution.ProcessesDrained {
-		execution.RecoveryBlocked = "native_process_drainage_unconfirmed"
-		return nil
-	}
-	checks := []struct {
-		query  string
-		reason string
-	}{
-		{query: `SELECT count(*) FROM runner_jobs WHERE execution_id=? AND state IN ('starting','running','unknown')`, reason: "owned_job_outcome_unknown"},
-		{query: `SELECT count(*) FROM runner_calls WHERE execution_id=? AND json_extract(body,'$.state')='admitted'`, reason: "application_call_unsettled"},
-		{query: `SELECT count(*) FROM runner_calls WHERE execution_id=? AND json_extract(body,'$.state') IN ('mcp_pending','mcp_unknown')
-			AND json_extract(body,'$.arguments.operation')='call'`, reason: "mcp_result_unknown"},
-	}
-	if err := st.runnerGroupOpen(execution.IntegrationID, execution.ProjectID, execution.InstanceKey); err != nil {
-		return err
-	}
-	for _, check := range checks {
-		var count int
-		if err := st.tx.QueryRowContext(st.ctx, check.query, execution.ID).Scan(&count); err != nil {
+func (s *runnerService) recoverDrainedTx(st *sqliteSessionTx, execution *runnerExecution, proofs ...runnerRecoveryProof) error {
+	if execution.Interruption == nil {
+		runnerObserveInterruption(execution, execution.RecoveryBlocked)
+		var occurredAt string
+		err := st.tx.QueryRowContext(st.ctx, `SELECT at FROM runner_events WHERE execution_id=? AND type='execution'
+		AND json_extract(body,'$.state')='interrupted' AND json_extract(body,'$.turn_id')=? ORDER BY seq LIMIT 1`,
+			execution.ID, execution.TurnID).Scan(&occurredAt)
+		if err == nil {
+			execution.Interruption.OccurredAt = occurredAt
+		} else if err != sql.ErrNoRows {
 			return err
 		}
-		if count > 0 {
-			execution.RecoveryBlocked = check.reason
-			return nil
-		}
+	}
+	if err := s.recoveryGatesTx(st, execution); err != nil {
+		return err
+	}
+	if execution.RecoveryPolicy != "resume_drained" {
+		runnerAddRecoveryBlock(execution, "recovery_policy_required")
+	}
+	if s.app.runs[execution.SessionID] != nil {
+		runnerAddRecoveryBlock(execution, "native_owner_active")
+	}
+	if until, err := time.Parse(time.RFC3339Nano, execution.RecoveryRetryAfter); err == nil && time.Now().Before(until) {
+		runnerAddRecoveryBlock(execution, "native_transport_backoff")
 	}
 	native, err := st.native(execution.SessionID)
 	if err != nil {
 		return err
 	}
 	if native.ID == "" {
-		execution.RecoveryBlocked = "original_native_context_missing"
+		runnerAddRecoveryBlock(execution, "original_native_context_missing")
+	}
+	meta, err := st.sessionMeta(execution.SessionID)
+	if err != nil {
+		return err
+	}
+	cwd, err := st.conversationDirectory(meta)
+	if err != nil {
+		return err
+	}
+	project, err := st.project(execution.ProjectID)
+	if err != nil {
+		return err
+	}
+	if validateRunnerLaunchDirectory(project, cwd) != nil {
+		runnerAddRecoveryBlock(execution, "workspace_unavailable")
+	}
+	if execution.Applied.Harness == "pi" {
+		runnerAddRecoveryBlock(execution, runnerPiRecoveryReference(native, cwd))
+	}
+	if boundary := execution.RecoveryBoundary; boundary != nil {
+		identityChanged := boundary.SessionID != execution.SessionID || boundary.Generation != execution.Generation
+		referenceChanged := boundary.ReferenceDigest != runnerNativeReference(native) || boundary.DirectoryDigest != revision([]byte(cwd))
+		if identityChanged || referenceChanged {
+			runnerAddRecoveryBlock(execution, "original_context_identity_changed")
+		}
+	}
+	if len(proofs) == 0 {
+		runnerAddRecoveryBlock(execution, "original_native_context_unverified")
+	} else {
+		proof := proofs[0]
+		boundaryChanged := proof.Execution.SessionID != execution.SessionID || proof.Execution.TurnID != execution.TurnID
+		referenceChanged := runnerNativeReference(proof.Native) != runnerNativeReference(native) || proof.CWD != cwd
+		if boundaryChanged || referenceChanged || proof.Execution.Generation != execution.Generation {
+			runnerAddRecoveryBlock(execution, "original_context_identity_changed")
+		} else {
+			runnerAddRecoveryBlock(execution, proof.Reason)
+			execution.Interruption.Settlement.ContextVerified = proof.Reason == ""
+		}
+	}
+	if execution.RecoveryBlocked != "" {
 		return nil
 	}
-	// An unadmitted application call had no effect grant. Its lost callback can
-	// be retained as evidence while the original native context continues.
-	if _, err := st.tx.ExecContext(st.ctx, `UPDATE runner_calls SET body=CAST(json_set(CAST(body AS TEXT),'$.state','callback_lost') AS BLOB)
-		WHERE execution_id=? AND json_extract(body,'$.state')='pending'`, execution.ID); err != nil {
+	var priorRecoveryState string
+	err = st.tx.QueryRowContext(st.ctx, `SELECT state FROM runner_inputs WHERE execution_id=? AND source_kind='application_event' AND source_id=?`,
+		execution.ID, "recovery/"+execution.TurnID).Scan(&priorRecoveryState)
+	if err == nil {
+		if priorRecoveryState == "retained" {
+			execution.State = "idle"
+			execution.RecoveryBlocked = "continuation_already_queued"
+			execution.Interruption.Status = "pending"
+			execution.Interruption.NextAction = "Observe the already queued original-context continuation."
+			return nil
+		}
+		runnerAddRecoveryBlock(execution, "continuation_already_admitted")
+		return nil
+	}
+	if err != sql.ErrNoRows {
 		return err
 	}
 	inputs := []json.RawMessage{}
@@ -265,9 +335,6 @@ func (s *runnerService) recoverDrainedTx(st *sqliteSessionTx, execution *runnerE
 	if err := requestRows.Close(); err != nil {
 		return err
 	}
-	if _, err := st.tx.ExecContext(st.ctx, `UPDATE runner_requests SET state='callback_lost' WHERE execution_id=? AND state IN ('pending','unavailable','reply_recorded','delivery_failed')`, execution.ID); err != nil {
-		return err
-	}
 	// This is reference data, not a replay of an unknown input or a claimed
 	// native callback. The immutable application role supplies recovery guidance.
 	context := runnerRawJSON(map[string]any{
@@ -279,7 +346,7 @@ func (s *runnerService) recoverDrainedTx(st *sqliteSessionTx, execution *runnerE
 		"original_callback_consumption_confirmed": false,
 	})
 	if len(context) > 120<<10 {
-		execution.RecoveryBlocked = "recovery_context_exceeds_input_limit"
+		runnerAddRecoveryBlock(execution, "recovery_context_exceeds_input_limit")
 		return nil
 	}
 	input := runnerInput{
@@ -290,6 +357,13 @@ func (s *runnerService) recoverDrainedTx(st *sqliteSessionTx, execution *runnerE
 		return err
 	}
 	execution.State, execution.Error, execution.NativeWaiting = "idle", "", false
+	execution.RecoveryBoundary = &runnerRecoveryBoundary{
+		TurnID: execution.TurnID, SessionID: execution.SessionID, Generation: execution.Generation,
+		NativeID: native.ID, ReferenceDigest: runnerNativeReference(native), DirectoryDigest: revision([]byte(cwd)),
+	}
+	execution.Interruption.Status = "accepted"
+	execution.Interruption.Attempt = "continuation_queued"
+	execution.Interruption.NextAction = "Observe native continuation and application outcome independently."
 	execution.RecoveryAttempts++
 	return nil
 }
@@ -306,28 +380,25 @@ func (s *runnerService) resumeUnclaimedLocked() error {
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
 			for {
+				targets := []string{}
 				select {
 				case <-s.app.ctx.Done():
 					return
 				case <-ticker.C:
-					s.app.mu.Lock()
-					if !s.app.closing {
-						_ = s.resumeCancellationsLocked()
-					}
-					s.app.mu.Unlock()
-					var pending bool
-					_ = s.app.store.readers.QueryRowContext(s.app.ctx, `SELECT EXISTS(SELECT 1 FROM runner_executions
-					WHERE json_extract(body,'$.state')='interrupted' AND json_extract(body,'$.recovery_policy')='resume_drained'
-					AND json_extract(body,'$.recovery_blocked') IN ('application_call_unsettled','workspace_unavailable','owned_job_domain_unconfirmed','native_process_domain_unconfirmed','native_transport_retry'))`).Scan(&pending)
-					if pending {
-						_ = s.app.reconcileRunnerExecutions(s.app.ctx, true)
-					}
-					s.app.mu.Lock()
-					if !s.app.closing {
-						_ = s.resumeIdleLocked()
-					}
-					s.app.mu.Unlock()
+				case id := <-s.recoveryWake:
+					targets = append(targets, id)
 				}
+				s.app.mu.Lock()
+				if !s.app.closing {
+					_ = s.resumeCancellationsLocked()
+				}
+				s.app.mu.Unlock()
+				_ = s.app.reconcileRunnerExecutions(s.app.ctx, true, targets...)
+				s.app.mu.Lock()
+				if !s.app.closing {
+					_ = s.resumeIdleLocked()
+				}
+				s.app.mu.Unlock()
 			}
 		}()
 	}

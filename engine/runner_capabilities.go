@@ -37,6 +37,7 @@ func (a *app) runnerCapabilities(w http.ResponseWriter, r *http.Request) {
 			"immutable_participant_preparation": true, "linked_worktree_binding": false,
 			"initial_cwd_workspace": true,
 			"worker_input_lookup":   true, "resume_drained": true,
+			"interrupted_work_resume":     true,
 			"instance_cancellation_fence": true, "cold_process_reconciliation": true,
 		},
 	})
