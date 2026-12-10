@@ -42,6 +42,7 @@ export function MessageComposer({ onSend, onTranscription, draft, onDraftChange,
   const [dismissed, setDismissed] = useState('');
   const [active, setActive] = useState(0);
   const listId = useId();
+  const list = useRef<HTMLUListElement>(null);
   const submittedDraft = useRef<ComposerDraft | null>(null);
   // A submission guard is only valid while the editor still shows that draft.
   // Clearing the editor ends the gesture, even if Restore later reuses its object.
@@ -63,6 +64,7 @@ export function MessageComposer({ onSend, onTranscription, draft, onDraftChange,
   const open = !!queryKey && dismissed !== queryKey;
   const [search, setSearch] = useState<{ key: string; paths: ProjectPath[]; partial: boolean; error: string }>({ key: '', paths: [], partial: false, error: '' });
   const paths = search.key === queryKey ? search.paths : [];
+  const activePath = paths[active]?.path;
   const loading = search.key !== queryKey;
   const searchText = query?.query;
   useEffect(() => {
@@ -77,8 +79,17 @@ export function MessageComposer({ onSend, onTranscription, draft, onDraftChange,
     return () => { current = false; window.clearTimeout(timer); };
   }, [open, projectId, searchText, queryKey]);
   useEffect(() => {
-    if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
-  }, [active, open, listId]);
+    const scroller = list.current;
+    const option = scroller?.children[active];
+    if (!open || !activePath || !scroller || !option) return;
+    // scrollIntoView can also move the composer panel and its ancestors.
+    const bounds = scroller.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    const top = bounds.top + scroller.clientTop;
+    const bottom = top + scroller.clientHeight;
+    if (row.top < top) scroller.scrollTop += row.top - top;
+    else if (row.bottom > bottom) scroller.scrollTop += row.bottom - bottom;
+  }, [active, activePath, open]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -263,7 +274,7 @@ export function MessageComposer({ onSend, onTranscription, draft, onDraftChange,
   const mobileSendVisible = !!text.trim();
   return <form className="composer" aria-label="Message composer" onSubmit={event => { event.preventDefault(); send(); }}>
     {open && <div className="mention-picker">
-      <ul id={listId} role="listbox" aria-label="Project files and folders">{paths.map((path, index) => {
+      <ul ref={list} id={listId} role="listbox" aria-label="Project files and folders">{paths.map((path, index) => {
         const Icon = path.kind === 'directory' ? Folder : FileText;
         return <li key={path.path} id={`${listId}-${index}`} role="option" aria-selected={index === active} className={index === active ? 'is-active' : ''}
           onMouseDown={event => event.preventDefault()} onClick={() => selectPath(path)} onMouseMove={() => setActive(index)}>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Button, IconButton } from '../../design-system/Button';
 import type { EventPage, Harness, Project, Session, SessionResponse, SourceReference } from '../../engine';
-import { ConversationHistory } from './ConversationHistory';
+import { ConversationHistory, type ConversationHistoryHandle } from './ConversationHistory';
 import { HarnessIcon } from './HarnessIcon';
 import { MessageQueue } from './MessageQueue';
 import { type ComposerDraft, type SendMode } from './MessageComposer';
@@ -24,11 +24,12 @@ export function SideChatPanel({ session, project, harnesses, draft, sources, sub
   submissions: LocalSubmission[]; onRestoreSubmission: (item: LocalSubmission) => void; onRetrySubmission: (item: LocalSubmission) => void;
   onSnapshot: (session: SessionResponse) => void; onHistory: (page: EventPage) => void; onDraftChange: (draft: ComposerDraft) => void;
   onEventChange: (sessionId: string, event: import('../../engine').EngineEvent) => void;
-  onRemoveSource: (index: number) => void; onSend: (draft: ComposerDraft, mode?: SendMode) => boolean; onStop: () => void;
+  onRemoveSource: (index: number) => void; onSend: (draft: ComposerDraft, mode?: SendMode) => string | false; onStop: () => void;
   onInterrupt: (sessionId: string) => void;
   onHarness: (harness: Harness['id']) => void; onModel: (model: string, effort: string) => Promise<boolean>;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const history = useRef<ConversationHistoryHandle>(null);
   const [savedWidth, setSavedWidth] = useState(() => {
     try { const value = Number(localStorage.getItem('klm.side-agent.width.v1')); return Number.isFinite(value) && value >= minimumSideWidth ? Math.min(value, 900) : 352; }
     catch { return 352; }
@@ -90,7 +91,7 @@ export function SideChatPanel({ session, project, harnesses, draft, sources, sub
       }} />}
     <aside ref={panel} className={`side-chat-panel ${narrow ? 'side-chat-panel--full' : ''}`} style={{ width: narrow ? undefined : width }} role={narrow ? 'dialog' : undefined} aria-modal={narrow || undefined} aria-label="Side agent">
       <header className="side-chat-header"><h2>Side agent</h2><IconButton label="Close side agent" onClick={onClose}><X /></IconButton></header>
-      {session ? <ConversationHistory key={session.id} session={session} working={!!running || pending} label="Side conversation" onSnapshot={onSnapshot} onHistory={onHistory} onEventChange={onEventChange} empty={<div className="empty-chat"><h2>Ask the side agent</h2></div>} /> : !error && <p className="muted" role="status">Opening side agent...</p>}
+      {session ? <ConversationHistory key={session.id} ref={history} session={session} working={!!running || pending} label="Side conversation" onSnapshot={onSnapshot} onHistory={onHistory} onEventChange={onEventChange} empty={<div className="empty-chat"><h2>Ask the side agent</h2></div>} /> : !error && <p className="muted" role="status">Opening side agent...</p>}
       {error && <div role="alert" className="storage-error">{error}{!session && <Button size="sm" onClick={onRetry}>Retry</Button>}</div>}
       {session && <div className="composer-area">
         <DelegationRequests session={session} projectName={project.name} onSnapshot={onSnapshot} />
@@ -108,7 +109,11 @@ export function SideChatPanel({ session, project, harnesses, draft, sources, sub
         </fieldset>}
         <PendingSubmission items={submissions} onRestore={onRestoreSubmission} onRetry={onRetrySubmission} />
         <MessageQueue key={`queue/${session.id}`} session={session} disabled={disconnected || pending} onSnapshot={onSnapshot} onInterrupt={onInterrupt} />
-        <MessageComposer key={session.id} clearOnSend={!IS_DESKTOP} session={session} onSnapshot={onSnapshot} projectId={session.projectId} placeholder="Message the side agent" draft={draft} onDraftChange={onDraftChange} onSend={onSend} onStop={onStop} disabled={disconnected || pending} running={running}
+        <MessageComposer key={session.id} clearOnSend={!IS_DESKTOP} session={session} onSnapshot={onSnapshot} projectId={session.projectId} placeholder="Message the side agent" draft={draft} onDraftChange={onDraftChange} onSend={(draft, mode) => {
+          const id = onSend(draft, mode);
+          if (id) history.current?.revealMessage(id);
+          return !!id;
+        }} onStop={onStop} disabled={disconnected || pending} running={running}
           modelControl={<ModelPicker key={`${session.id}/${session.harness}`} session={session} disabled={disabled} optionsDisabled={disconnected || pending} onSave={onModel} onSnapshot={onSnapshot} />} />
         <SessionStatusBar session={session} side />
       </div>}
