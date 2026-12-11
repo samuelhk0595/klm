@@ -186,13 +186,25 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 	return nil
 }
 
+// Runner generations and their descendants are private even when a helper uses
+// the ordinary delegation runtime and therefore has no external Origin.
+func (s *sqliteStore) runnerScopedSession(ctx context.Context, id string) (bool, error) {
+	var scoped bool
+	err := s.readers.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id,parent_id) AS (
+ SELECT id,parent_id FROM data_sessions WHERE id=?
+ UNION
+ SELECT s.id,s.parent_id FROM data_sessions s JOIN ancestors a ON s.id=a.parent_id
+) SELECT EXISTS(SELECT 1 FROM ancestors a JOIN runner_generations g ON g.session_id=a.id)`, id).Scan(&scoped)
+	return scoped, err
+}
+
 func (a *app) ordinaryRunnerChanges(changes sqliteSessionChanges) sqliteSessionChanges {
 	delete(changes.Invalidated, "runner")
 	external := false
 	ordinary := false
 	for id := range changes.Sessions {
-		session, err := a.store.readSessionMeta(context.Background(), id)
-		if err == nil && externalSession(session) {
+		scoped, err := a.store.runnerScopedSession(context.Background(), id)
+		if err != nil || scoped {
 			external = true
 			delete(changes.Sessions, id)
 		} else {
@@ -213,9 +225,8 @@ func (a *app) ordinaryRunnerChanges(changes sqliteSessionChanges) sqliteSessionC
 	for table, ids := range changes.Records {
 		kept := []string{}
 		for _, id := range ids {
-			var owner string
-			err := a.store.readers.QueryRow(`SELECT session_id FROM runner_executions WHERE session_id=?`, id).Scan(&owner)
-			if errors.Is(err, sql.ErrNoRows) {
+			scoped, err := a.store.runnerScopedSession(context.Background(), id)
+			if err == nil && !scoped {
 				kept = append(kept, id)
 			}
 		}

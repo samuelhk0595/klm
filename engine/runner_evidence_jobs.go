@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func (a *app) openRunnerEvidenceJob(ctx context.Context, execution runnerExecution, source string) (*os.File, runnerJob, error) {
@@ -131,7 +132,7 @@ func (a *app) runnerJobEvidenceHTTP(w http.ResponseWriter, r *http.Request, exec
 	snippet := ""
 	budget := int64(2 << 20)
 	for !matched && offset < job.Bytes && budget > 0 {
-		start := max(int64(0), offset-int64(len(query)))
+		start := max(int64(0), offset-int64(utf8.UTFMax*len(query)))
 		chunk := make([]byte, min(int64(sqliteContentChunkBytes), job.Bytes-start, budget))
 		n, err := file.ReadAt(chunk, start)
 		if err != nil && err != io.EOF {
@@ -140,9 +141,9 @@ func (a *app) runnerJobEvidenceHTTP(w http.ResponseWriter, r *http.Request, exec
 		}
 		budget -= int64(n)
 		offset = start + int64(n)
-		if index := strings.Index(strings.ToLower(string(chunk[:n])), query); index >= 0 {
+		if preview, found := runnerEvidenceSearchPreview(chunk[:n], query); found {
 			matched = true
-			snippet = delegationExcerpt(string(chunk[max(0, index-100):min(n, index+len(query)+200)]), 512)
+			snippet = preview
 		}
 		if n == 0 {
 			break

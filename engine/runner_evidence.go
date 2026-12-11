@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type runnerEvidenceSource struct {
@@ -272,24 +273,23 @@ func readRunnerEvidenceEvents(ctx context.Context, q sqliteQuery, sessionID stri
 		}
 		if !matched {
 			// Overlap the preceding chunk, including after a page boundary.
-			start := max(int64(0), offset-int64(len(needle)))
+			start := max(int64(0), offset-int64(utf8.UTFMax*len(needle)))
 			for start < m.size && budget > 0 {
 				chunk, err := readSQLiteContent(ctx, q, "session_events", m.key, m.digest, start, int(min(int64(sqliteContentChunkBytes), budget)))
 				if err != nil {
 					return page, err
 				}
 				budget -= int64(len(chunk.Data))
-				lower := bytes.ToLower(chunk.Data)
-				if index := bytes.Index(lower, needle); index >= 0 {
+				if snippet, found := runnerEvidenceSearchPreview(chunk.Data, string(needle)); found {
 					matched = true
-					entry.TextPreview = delegationExcerpt(string(chunk.Data[max(0, index-100):min(len(chunk.Data), index+len(needle)+200)]), 512)
+					entry.TextPreview = snippet
 					break
 				}
 				offset = chunk.NextOffset
 				if !chunk.HasMore {
 					break
 				}
-				start = max(start+1, chunk.NextOffset-int64(len(needle)))
+				start = max(start+1, chunk.NextOffset-int64(utf8.UTFMax*len(needle)))
 			}
 			if !matched && offset < m.size && budget <= 0 {
 				page.NextAfter = entry.Ordinal + ":" + strconv.FormatInt(offset, 10) + ":" + m.digest
@@ -320,6 +320,37 @@ func readRunnerEvidenceEvents(ctx context.Context, q sqliteQuery, sessionID stri
 	}
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_session_events WHERE owner_id=? AND position>? AND position<=?)`, sessionID, last, through).Scan(&page.HasMore)
 	return page, err
+}
+
+// Lowercasing can change UTF-8 byte widths. Translate the match back to original
+// byte offsets before slicing, retaining the evidence's original spelling.
+func runnerEvidenceSearchPreview(data []byte, needle string) (string, bool) {
+	text := string(data)
+	index := strings.Index(strings.ToLower(text), needle)
+	if index < 0 {
+		return "", false
+	}
+	start, end, lowered := 0, len(data), 0
+	for offset, r := range text {
+		width := utf8.RuneLen(unicode.ToLower(r))
+		if lowered <= index && index < lowered+width {
+			start = offset
+		}
+		lowered += width
+		if lowered >= index+len(needle) {
+			_, size := utf8.DecodeRuneInString(text[offset:])
+			end = offset + size
+			break
+		}
+	}
+	start, end = max(0, start-100), min(len(data), end+200)
+	for start < end && !utf8.RuneStart(data[start]) {
+		start++
+	}
+	for end < len(data) && end > start && !utf8.RuneStart(data[end]) {
+		end--
+	}
+	return delegationExcerpt(strings.ToValidUTF8(text[start:end], "\uFFFD"), 512), true
 }
 
 func (a *app) runnerEvidenceEventsHTTP(w http.ResponseWriter, r *http.Request) {

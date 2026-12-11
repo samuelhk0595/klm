@@ -15,7 +15,25 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+func TestRunnerEvidenceSearchPreviewUnicode(t *testing.T) {
+	for _, text := range []string{
+		strings.Repeat("Ⱥ", 200) + "TARGET",
+		strings.Repeat("K", 200) + "TARGET",
+		strings.Repeat("Ⱥ", 200) + "KȺ-TARGET-ȺK",
+	} {
+		snippet, found := runnerEvidenceSearchPreview([]byte(text), "target")
+		if !found || !strings.Contains(snippet, "TARGET") || !utf8.ValidString(snippet) {
+			t.Fatalf("original UTF-8 match lost: %q (%v)", snippet, found)
+		}
+	}
+	snippet, found := runnerEvidenceSearchPreview([]byte(strings.Repeat("Ⱥ", 200)+"KȺ-TARGET"), "kⱥ-target")
+	if !found || !strings.Contains(snippet, "KȺ-TARGET") {
+		t.Fatalf("width-changing match lost: %q (%v)", snippet, found)
+	}
+}
 
 func analysisFixture(t *testing.T) (*app, runnerExecution, *adapter) {
 	t.Helper()
@@ -100,7 +118,7 @@ func TestRunnerAnalysisFrozenMutationAndJobOutput(t *testing.T) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Repeat("x", (2<<20)+100) + "FULL-JOB-OUTPUT"
+	text := strings.Repeat("x", (2<<20)+100) + strings.Repeat("Ⱥ", 200) + "FULL-JOB-OUTPUT"
 	job := runnerJob{ID: "job-evidence", ExecutionID: execution.ID, SourceSessionID: execution.SessionID, TurnID: execution.TurnID, Digest: delegationOutputDigest(text), Bytes: int64(len(text)), State: "completed"}
 	if err := os.WriteFile(filepath.Join(root, job.ID+".log"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
@@ -131,7 +149,7 @@ func TestRunnerAnalysisFrozenMutationAndJobOutput(t *testing.T) {
 	}
 	values.Set("after", first.NextAfter)
 	second := read()
-	if len(second.Events) != 1 || second.Events[0].Digest != job.Digest {
+	if len(second.Events) != 1 || second.Events[0].Digest != job.Digest || !strings.Contains(second.Events[0].TextPreview, "FULL-JOB-OUTPUT") {
 		t.Fatal("full job body was not searchable", second)
 	}
 	if err := os.WriteFile(filepath.Join(root, job.ID+".log"), []byte(strings.Repeat("y", len(text))), 0600); err != nil {
@@ -445,7 +463,7 @@ func TestRunnerAnalysisEvidenceGenerationsDescendantsAndChunks(t *testing.T) {
 		if _, err := st.appendEvent(old.ID, event("unknown_future_type", "Retained unknown event.")); err != nil {
 			return err
 		}
-		_, err = st.appendEvent(child.ID, event("tool_error", strings.Repeat("x", (2<<20)+400)+"DEEP-BOUNDARY-ERROR"+strings.Repeat("z", 100)))
+		_, err = st.appendEvent(child.ID, event("tool_error", strings.Repeat("x", (2<<20)+400)+strings.Repeat("Ⱥ", 200)+"DEEP-BOUNDARY-ERROR"+strings.Repeat("z", 100)))
 		return err
 	})
 	if err != nil {
@@ -480,7 +498,7 @@ func TestRunnerAnalysisEvidenceGenerationsDescendantsAndChunks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(second.Events) != 1 || second.Events[0].Digest == "" || second.Events[0].Content == nil {
+		if len(second.Events) != 1 || second.Events[0].Digest == "" || second.Events[0].Content == nil || !strings.Contains(second.Events[0].TextPreview, "DEEP-BOUNDARY-ERROR") {
 			t.Fatal("full output beyond preview unavailable", second)
 		}
 		chunk, err := readSQLiteContent(p.turn.ctx, tx, "session_events", second.Events[0].Content.Key, second.Events[0].Digest, 2<<20, sqliteContentChunkBytes)
