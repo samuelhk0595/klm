@@ -22,10 +22,11 @@ var delegationPiAsset string
 var delegationOpenCodeAsset string
 
 type DelegationAssetConfig struct {
-	Enabled     bool   `json:"enabled"`
-	ParentRole  string `json:"parentRole"`
-	BridgeURL   string `json:"bridgeUrl"`
-	BridgeToken string `json:"bridgeToken"`
+	ScopedTools []string `json:"scopedTools,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	ParentRole  string   `json:"parentRole"`
+	BridgeURL   string   `json:"bridgeUrl"`
+	BridgeToken string   `json:"bridgeToken"`
 }
 
 func delegationAssetFiles(config DelegationAssetConfig) (map[string][]byte, error) {

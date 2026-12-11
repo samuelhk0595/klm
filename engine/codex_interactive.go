@@ -95,8 +95,11 @@ func (p *adapter) runCodex(b binary, cwd string, payload submission) (err error)
 			"-c", "mcp_servers.klm_linked.startup_timeout_sec=15",
 			"-c", "mcp_servers.klm_linked.tool_timeout_sec=" + strconv.FormatInt(int64(linkedToolClientTimeout/time.Second), 10),
 		}
-		if p.turn.runner != nil {
+		if p.runnerContext() != nil {
 			args = append(args, "-c", "features.shell_tool=false", "-c", "features.unified_exec=false")
+		}
+		if p.sessionAnalysis() {
+			args = append(args, codexAnalysisFlags()...)
 		}
 		if managedShell {
 			// Login profiles can replace PATH, and native shell snapshots can
@@ -1259,6 +1262,13 @@ func (c *codexInteractive) request(frame map[string]any) error {
 		// Child calls in this owned activation keep the ordinary one-shot MCP
 		// permission flow. No cross-thread remembered grant is manufactured.
 		bound = true
+	}
+	if c.p.sessionAnalysis() && (method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval" || method == "item/permissions/requestApproval") {
+		result := map[string]any{"decision": "decline"}
+		if method == "item/permissions/requestApproval" {
+			result = map[string]any{"permissions": map[string]any{}, "scope": "turn"}
+		}
+		return c.send(map[string]any{"id": id, "result": result})
 	}
 	if method == "execCommandApproval" || method == "applyPatchApproval" {
 		if err := c.send(map[string]any{"id": id, "result": map[string]any{"decision": "denied"}}); err != nil {

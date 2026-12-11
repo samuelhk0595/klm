@@ -69,11 +69,17 @@ func (s *runnerService) wake() {
 	}
 }
 
+// Caller holds s.app.mu throughout validation and the complete-turn claim.
 func (s *runnerService) scheduleLocked(executionID string) error {
 	a := s.app
 	execution, err := a.store.readRunnerExecution(a.ctx, executionID)
 	if err != nil {
 		return err
+	}
+	if execution.Applied.Purpose == runnerAnalysisPurpose {
+		if err := a.checkSessionAnalysisAdapterLocked(execution.Applied.Harness); err != nil {
+			return err
+		}
 	}
 	if a.runs[execution.SessionID] != nil {
 		return nil
@@ -256,6 +262,10 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 }
 
 func (a *app) bindRunnerProjectGit(ctx context.Context, execution *runnerExecution) error {
+	if execution.Applied.Purpose == runnerAnalysisPurpose {
+		execution.ProjectGit = &ProjectGitIdentitySnapshot{ProjectID: execution.ProjectID, Identities: []ProjectGitIdentityReference{}}
+		return nil
+	}
 	if execution.ProjectGit != nil {
 		return nil
 	}
@@ -349,6 +359,9 @@ func (s *runnerService) finishedLocked(p *adapter, failure error) {
 	if err == nil && p.turn.ctx.Err() == nil && failure == nil {
 		_ = s.scheduleLocked(p.turn.runner.ExecutionID)
 	}
+	if err == nil {
+		s.cleanupAnalysisScratch(p.turn.runner.ExecutionID)
+	}
 }
 
 func runnerCaptureJSON(c runnerCapture) []byte { body, _ := json.Marshal(c); return body }
@@ -416,6 +429,53 @@ func (s *runnerService) applyDesiredLocked(execution runnerExecution) {
 }
 
 func (s *runnerService) call(ctx context.Context, p *adapter, name, callID string, raw json.RawMessage) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p == nil || p.turn == nil {
+		return nil, errors.New("Runner turn is unavailable.")
+	}
+	if err := p.turn.ctx.Err(); err != nil {
+		return nil, err
+	}
+	runner := p.runnerContext()
+	if runner == nil {
+		return nil, errors.New("Runner capability is unavailable.")
+	}
+	known := false
+	for _, tool := range p.bridgeTools() {
+		known = known || str(tool, "name") == name
+	}
+	if !known {
+		return nil, errors.New("Tool is not in the captured runner catalog.")
+	}
+	if p.sessionAnalysis() {
+		if p.delegation != nil {
+			if err := p.delegation.gate(ctx, name); err != nil {
+				return nil, err
+			}
+		}
+		if name == "selected_skill_read" {
+			return p.readAnalysisSkill(raw)
+		}
+		if name == "subagent_output_read" {
+			return p.callDelegationOutput(ctx, raw)
+		}
+		if analysisReservedTool(name) {
+			return nil, errors.New("Native execution is unavailable for session analysis.")
+		}
+		if p.turn.delegationChild != nil && name == "ticket_publish_artifact" {
+			var input struct {
+				PrimaryReport bool `json:"primary_report"`
+			}
+			if err := json.Unmarshal(raw, &input); err != nil {
+				return nil, err
+			}
+			if input.PrimaryReport {
+				return nil, errors.New("An analysis helper cannot designate the primary report.")
+			}
+		}
+	}
 	for _, tool := range runnerJobTools() {
 		if str(tool, "name") == name {
 			return s.jobCall(ctx, p, name, callID, raw)
@@ -424,7 +484,11 @@ func (s *runnerService) call(ctx context.Context, p *adapter, name, callID strin
 	if callID == "" {
 		return nil, errors.New("Native tool call identity is required.")
 	}
-	key := revision([]byte(p.turn.runner.ExecutionID + "/" + p.turn.runner.TurnID + "/" + callID))
+	nativeCallKey := callID
+	if p.turn.delegationChild != nil {
+		nativeCallKey = p.id + "/" + callID
+	}
+	key := revision([]byte(runner.ExecutionID + "/" + runner.TurnID + "/" + nativeCallKey))
 	digest := revision(append([]byte(name+"\n"), raw...))
 	a := s.app
 	var call runnerToolCall
@@ -445,12 +509,16 @@ func (s *runnerService) call(ctx context.Context, p *adapter, name, callID strin
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		call = runnerToolCall{ID: key, ExecutionID: p.turn.runner.ExecutionID, TurnID: p.turn.runner.TurnID, NativeCallID: callID, Name: name, Arguments: raw, State: "pending"}
+		call = runnerToolCall{ID: key, ExecutionID: runner.ExecutionID, TurnID: runner.TurnID, NativeCallID: callID, Name: name, Arguments: raw, State: "pending"}
+		if p.sessionAnalysis() {
+			call.SourceSessionID = p.id
+			call.AnalysisHelper = p.turn.delegationChild != nil
+		}
 		body, err = runnerJSON(call)
 		if err != nil {
 			return err
 		}
-		if _, err := st.tx.ExecContext(ctx, `INSERT INTO runner_calls VALUES(?,?,?,?,?,?)`, key, call.ExecutionID, call.TurnID, callID, digest, body); err != nil {
+		if _, err := st.tx.ExecContext(ctx, `INSERT INTO runner_calls VALUES(?,?,?,?,?,?)`, key, call.ExecutionID, call.TurnID, nativeCallKey, digest, body); err != nil {
 			return err
 		}
 		execution, err := st.runnerExecution(call.ExecutionID)

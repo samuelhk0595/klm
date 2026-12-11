@@ -1,6 +1,6 @@
 // Versioned engine-owned wrapper protocol. Materialized only by a released adapter.
 export const delegationMetadata = /*KLM_DELEGATION_METADATA*/{};
-const parents = new Set(['', 'side_agent', 'general_agent', 'graph_node']);
+const parents = new Set(['', 'side_agent', 'general_agent', 'graph_node', 'runner_analysis']);
 const outcomes = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'finality_unconfirmed']);
 const maxPayload = 2 * 1024 * 1024;
 const bytes = value => new TextEncoder().encode(value).length;

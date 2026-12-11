@@ -57,7 +57,12 @@ func (a *app) scopedSQLUpdates(w http.ResponseWriter, r *http.Request) {
 				sqlHTTPError(w, err)
 				return
 			}
-			if s.GraphRunID != "" || externalSession(s) {
+			scoped, err := a.store.runnerScopedSession(r.Context(), s.ID)
+			if err != nil {
+				sqlHTTPError(w, err)
+				return
+			}
+			if s.GraphRunID != "" || scoped {
 				fail(w, 404, "Conversation not found.")
 				return
 			}

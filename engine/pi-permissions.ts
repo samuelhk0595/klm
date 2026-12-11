@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 
 const linkedConfig = /*KLM_LINKED_CONFIG*/{} as {
   url: string; token: string; graphNode?: boolean; nativeSubagents?: boolean; nativeSubagentPath?: string; toolTimeoutMs: number;
-  libraryUrl?: string; libraryToken?: string; delegation?: boolean; runner?: boolean;
+  libraryUrl?: string; libraryToken?: string; delegation?: boolean; runner?: boolean; sessionAnalysis?: boolean;
   tools?: { name: string; description: string; inputSchema: TSchema; external?: boolean }[];
 };
 
@@ -102,6 +102,7 @@ export default function (pi: ExtensionAPI) {
       // Before internal-tool bypasses AND before remembered/native approvals.
       // The Choice's sequential execution mode serializes its entire tool batch.
       if (sealed) return { block: true, reason: "Graph activation is sealed.", terminate: true };
+	  if (linkedConfig.sessionAnalysis && event.toolName !== "ask_user" && !(linkedConfig.delegation && event.toolName === "subagent_run") && !tools.some(tool => tool.name === event.toolName)) return { block: true, reason: "Tool is outside the captured analysis purpose." };
       if (linkedConfig.graphNode) await linkedRPC("klm/graph/gate", {}, ctx.signal);
       // External tools use engine policy in their dispatch path, not this
       // privileged internal-tool bypass. The gateway validates the allowlist.
@@ -157,7 +158,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_, ctx) => {
-	if (linkedConfig.runner) pi.setActiveTools(["read", "write", "edit", "grep", "find", "ls", "ask_user", ...tools.map(tool => tool.name)]);
+	if (linkedConfig.sessionAnalysis) pi.setActiveTools(["ask_user", ...(linkedConfig.delegation ? ["subagent_run"] : []), ...tools.map(tool => tool.name)]);
+	else if (linkedConfig.runner) pi.setActiveTools(["read", "write", "edit", "grep", "find", "ls", "ask_user", ...tools.map(tool => tool.name)]);
     if (ctx.mode === "rpc" && ctx.hasUI) {
       const inventory = await linkedRPC("tools/list", {});
       const libraryInventory = tools.some(tool => tool.external) ? await linkedRPC("tools/list", {}, undefined, crypto.randomUUID(), true) : { tools: [] };

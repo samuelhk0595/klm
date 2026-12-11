@@ -144,7 +144,15 @@ func (p *adapter) captureDelegationChildResult(runErr error) {
 	attempted := child.promptAttempted
 	p.app.mu.Unlock()
 	result.Finality = DelegationFinality{NativeSettled: p.nativeSettled || !attempted, ProcessesDrained: p.processesDrained && !p.processDrainFailed && p.turn.stopErr == nil, ToolCallsSettled: p.mcp == nil || child.mcpTracked, UncertainToolCalls: child.uncertainMCP}
-	if p.mcp != nil && len(p.mcp.routes) == 0 {
+	if p.sessionAnalysis() {
+		var pending bool
+		err := p.app.store.readers.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM runner_calls WHERE execution_id=? AND json_extract(body,'$.source_session_id')=? AND json_extract(body,'$.state')='admitted')`, p.runnerContext().ExecutionID, p.id).Scan(&pending)
+		if err != nil || pending {
+			result.Finality.ToolCallsSettled = false
+			result.Error = "Analysis helper application effects have not confirmed settlement."
+		}
+	}
+	if p.mcp != nil && len(p.mcp.routes) == 0 && !p.sessionAnalysis() {
 		result.Finality.ToolCallsSettled = true
 	}
 	if !result.Finality.Confirmed() {

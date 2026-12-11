@@ -179,9 +179,19 @@ func (p *adapter) bridgeTools() []map[string]any {
 	if strings.HasPrefix(p.role, "runner_") && (p.turn == nil || p.turn.runner == nil) {
 		return []map[string]any{}
 	}
-	if p.turn != nil && p.turn.runner != nil {
-		tools := runnerManifestTools(p.turn.runner.Capture.Manifest)
-		tools = append(tools, runnerJobTools()...)
+	if capture := p.runnerContext(); capture != nil {
+		manifest := capture.Capture.Manifest
+		if p.turn.delegationChild != nil {
+			manifest = analysisHelperManifest(manifest)
+		}
+		tools := runnerManifestTools(manifest)
+		if !p.sessionAnalysis() {
+			tools = append(tools, runnerJobTools()...)
+		}
+		tools = append(tools, p.analysisSkillTools()...)
+		if p.delegation != nil {
+			tools = append(tools, delegationOutputTool())
+		}
 		if p.mcp != nil {
 			tools = append(tools, p.mcp.tools...)
 		}
