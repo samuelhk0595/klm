@@ -33,6 +33,7 @@ func (a *app) runnerCapabilities(w http.ResponseWriter, r *http.Request) {
 		"question_kinds": []string{"question", "permission", "elicitation"},
 		"extensions": map[string]bool{
 			"session_analysis": true, "runner_evidence": true, "analysis_helpers": true,
+			"project_onboarding":                true,
 			"immutable_participant_preparation": true, "linked_worktree_binding": false,
 			"initial_cwd_workspace": true,
 			"worker_input_lookup":   true, "resume_drained": true,
