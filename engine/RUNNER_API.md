@@ -1,6 +1,6 @@
 ---
 reviewed: false
-last_revision: "2026-12-10T03:43:13Z"
+last_revision: "2026-12-11T06:28:51Z"
 ---
 
 # External runner protocol 1
@@ -58,6 +58,7 @@ key independently prevent another execution when operation IDs change.
 | `DELETE /conversations/{id}/inputs/{inputId}` | Remove only an unclaimed queued human input. |
 | `POST /conversations/{id}/stop`; `POST /work/{id}/cancel` | Exact observed turn or work cancellation. Receipt means requested; ordered execution events supply cessation or uncertainty. |
 | `POST /work/{id}/resume` | Integration-owned, operation-receipted recovery of interrupted opted-in work, fenced to its exact revision/turn/session/generation. See interrupted-work admission below. |
+| `POST /conversations/{id}/resume` | Explicit opt-in original-context coordinator recovery with additional exact execution/project/key fences. See [interrupted-conversation admission](#interrupted-conversation-admission). |
 | `POST /groups/{instanceKey}/cancel` | `{operation_id,project_id}`; durably seal this integration/project instance before asynchronously draining admitted owners. Standard immutable operation receipt. |
 | `GET /groups/{instanceKey}?project_id=...` | Current `{instance_key,project_id,cancel_requested,executions:[execution...]}`; includes all retained participant workers, not just workers known to the application before a lost response. |
 | `POST /tool-calls/{callId}/admit` | Reserve an application effect before its transaction. Stop seals new admissions and waits for admitted effects. |
@@ -82,6 +83,13 @@ supplies exact `agent`, `source_uid`, `agent_revision` and task. Source adoption
 disabled for runner resolution: existing TOML bytes are preserved. Missing or
 unavailable selections fail explicitly rather than being stripped.
 
+New `POST /conversations` admissions may supply top-level
+`recovery_policy:"resume_drained"`; omission preserves legacy recovery behavior.
+Existing operation receipts and conversation-key bindings keep their retained
+policy. Creation retries do not adopt older coordinators; use the explicitly
+fenced [conversation recovery endpoint](#interrupted-conversation-admission).
+Workers retain their immutable preparation's policy.
+
 ### Prepared participants and initial CWD
 
 Project Git identities are owned by KLM Project settings. Preparation, direct
@@ -101,7 +109,8 @@ The positive `extensions` capability flags are
 `immutable_participant_preparation`, `initial_cwd_workspace`,
 `worker_input_lookup`, `resume_drained`, `instance_cancellation_fence` and
 `cold_process_reconciliation`, plus `interrupted_work_resume` for explicit fenced
-recovery. `linked_worktree_binding` is explicitly `false`.
+worker recovery and `interrupted_conversation_resume` for coordinator recovery and
+explicit legacy policy adoption. `linked_worktree_binding` is explicitly `false`.
 Applications using relaxed directory semantics must require
 `initial_cwd_workspace:true` alongside the other extensions they need; an older
 runner requiring linked worktrees needs a coordinated upgrade. These flags
@@ -204,16 +213,19 @@ manufacture `cancelled`. There is no unseal or cancelled-worker resume operation
 
 ### Opt-in cold continuation
 
-Only prepared work explicitly captured with `resume_drained` uses this policy.
-Existing personal sessions and older external executions retain their recovery
+Prepared work and coordinators explicitly opted into `resume_drained` use this
+policy. Personal sessions and older external executions without an explicit
+[coordinator adoption](#interrupted-conversation-admission) retain their recovery
 behavior. Complete-turn claims clear `processes_drained`; native runtime shutdown
 records confirmed drainage separately from model completion. On startup, an
-interrupted opted-in worker with reconciled drainage, its original native identity,
+interrupted opted-in execution with reconciled drainage, its original native identity,
 available initial CWD and settled jobs/application effects can become runnable in the
 same execution/session/generation. One attributed `application_event` input keyed
 by `recovery/<original turn ID>` contains recovery facts and unknown-inclusion
 references. Original inputs, shell commands, native callbacks and MCP effects are
-not replayed. Frozen application role Markdown supplies recovery behavior.
+not replayed. The captured application role continues with engine-owned
+`prompts/runner-recovery.md` guidance loaded through the existing internal prompt
+loader; the admitted capture itself stays unchanged.
 
 Opted-in native transports and shell jobs retain process-domain evidence before
 execution. On Windows this is an unpredictable named kill-on-close Job plus the
@@ -362,12 +374,73 @@ behavior, native request re-establishment and selected real-MCP variants remain
 separate runtime acceptance paths; mechanism flags are not those acceptance claims.
 That earlier evidence does not validate the relaxed initial-CWD behavior.
 
+### Interrupted-conversation admission
+
+Require `extensions.interrupted_conversation_resume:true` and use authenticated
+`POST /api/runner/conversations/{id}/resume` for the owning integration's
+`coordinator`. The worker endpoint remains worker-only. All fields below are
+required; revision/generation are canonical positive decimal strings and owner,
+turn and session identities are nonempty, at most 200 bytes each:
+
+```json
+{
+  "operation_id": "original-conversation/recovery-1",
+  "expected_execution_id": "original-coordinator-execution",
+  "expected_project_id": "original-project",
+  "expected_key": "original-conversation-key",
+  "expected_revision": "412",
+  "expected_turn_id": "observed-interrupted-turn",
+  "expected_session_id": "original-session",
+  "expected_generation": "12",
+  "recovery_policy": "resume_drained"
+}
+```
+
+Fresh admission requires `state:"interrupted"`, the exact URL/execution ID,
+project/key and revision/turn/session/generation tuple. KLM rechecks ownership and
+the tuple after original native-context inspection. The session's stored project
+must also match. Stopped/cancelled states are ineligible; the exact interrupted
+coordinator turn's durable `cancelling` execution event additionally blocks
+recovery, even if Stop could not finish drainage and left it interrupted.
+
+The [interrupted-work admission](#interrupted-work-admission) result shape,
+immutable receipt ordering, native-context proof and settlement gates apply here.
+For compatibility, `result.work_id` contains the coordinator execution ID. Exact
+operation/body replay precedes current eligibility checks; coordinator requests
+use a separate digest namespace. Active owners, cancellation/seals, unresolved
+human requests, unknown jobs/MCP effects, unsettled application calls, unconfirmed
+drainage, missing original Git capture or incompatible configuration still block.
+
+An absent legacy recovery policy may be adopted only by this exact explicit
+request. The policy commits atomically with successful continuation admission.
+A blocked/pending attempt leaves an absent policy absent; it cannot silently
+enable later automatic recovery. Existing `resume_drained` coordinators use the
+same endpoint and gates. After opt-in, late original replies/job settlement use
+the existing targeted wake and periodic reevaluation described under
+[cold continuation](#opt-in-cold-continuation).
+
+Admission retains the original execution, session, generation, native reference,
+directory, Git capture and applied role/Library capture. The queued continuation
+keeps the applied/desired equality check and bypasses `capture_request` refresh;
+configuration cannot apply a replacement generation while a recovery boundary
+exists or an opted-in owner is interrupted. Normal capture refresh resumes after
+settlement clears that boundary.
+
+The unique `recovery/<interrupted turn ID>` reference input is first in the bounded
+retained-input claim, followed by other retained inputs in FIFO order. Only actual
+[native inclusion evidence](#delivery-and-lifecycle-events) marks those inputs
+included. Unknown old inputs keep their original identity and uncertainty;
+retained replies do not confirm old callback consumption or authorize duplicate
+effects. Recovery creates no human authorization, replacement work or business
+assessment. The application processes genuinely included handoffs through its
+ordinary result/assessment/publication tools.
+
 ## Delivery and lifecycle events
 
 `steer` enters the next eligible native step; `queue` waits for turn completion.
 `passive` can join an active turn but alone does not start an idle turn. A new
-turn claims at most 32 inputs: the first actionable input and the oldest 31
-others, ordered by their original ledger positions. An oversized passive backlog
+turn claims at most 32 inputs: the first actionable input, any admitted recovery
+facts, and the oldest remaining inputs, ordered by their original ledger positions. An oversized passive backlog
 may therefore straddle actionable inputs across turns; unselected inputs remain
 retained, not included. Actionable inputs retain FIFO order. Source
 kind/ID remain explicit even when native transport uses user-role messages.
@@ -395,6 +468,8 @@ application replies through the same call-reply route with
 `{capture,context?,error?}` after re-reading its definition. KLM validates the
 capture and installs it at a drained generation boundary. This closes the queue /
 external-file-edit boundary without making KLM interpret Factory files.
+An [admitted recovery continuation](#interrupted-conversation-admission) instead
+keeps its frozen capture and original generation.
 
 Events include `execution`, `input`, `input_included`, `history_changed`, `job`,
 `tool_call`, `effect_admitted`, `tool_reply`, `request`, `request_reply` and

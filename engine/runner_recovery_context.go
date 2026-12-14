@@ -57,6 +57,7 @@ func (a *app) runnerRecoveryProof(ctx context.Context, execution runnerExecution
 		return proof, nil
 	}
 	wrongOwner := meta.RunnerID != execution.ID || meta.IntegrationID != execution.IntegrationID
+	wrongOwner = wrongOwner || meta.ProjectID != execution.ProjectID
 	wrongCapture := meta.Harness != execution.Applied.Harness || !externalSession(meta)
 	if wrongOwner || wrongCapture {
 		proof.Reason = "original_context_identity_changed"

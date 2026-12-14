@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -127,25 +128,25 @@ func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool, tar
 			if execution.RecoveryPolicy == "resume_drained" && !cancelled {
 				if execution.State == "capture_pending" {
 					execution.State, execution.Error = "idle", ""
-					return st.putRunnerExecution(execution)
+					return st.putReconciledRunnerExecution(current, execution)
 				}
 				execution.State, execution.NativeWaiting = "interrupted", false
 				if err := a.runner.recoverDrainedTx(st, &execution, proof); err != nil {
 					return err
 				}
 				if execution.State == "idle" {
-					return st.putRunnerExecution(execution)
+					return st.putReconciledRunnerExecution(current, execution)
 				}
 				if execution.Error == "" {
 					execution.Error = runnerRecoveryMessage(execution.RecoveryBlocked)
 				}
-				return st.putRunnerExecution(execution)
+				return st.putReconciledRunnerExecution(current, execution)
 			}
 			if cancelled && (execution.InstanceKey != "" || execution.RecoveryPolicy == "resume_drained") {
 				state = "cancelling"
 			}
 			execution.State, execution.Error, execution.NativeWaiting = state, message, false
-			return st.putRunnerExecution(execution)
+			return st.putReconciledRunnerExecution(current, execution)
 		})
 		a.mu.Unlock()
 		if err != nil {
@@ -159,6 +160,31 @@ func (a *app) reconcileRunnerExecutions(ctx context.Context, onlyOpted bool, tar
 		_, err := tx.ExecContext(ctx, `UPDATE runner_calls SET body=CAST(json_set(CAST(body AS TEXT),'$.state','cancelled') AS BLOB) WHERE json_extract(CAST(body AS TEXT),'$.name')='__capture_next_turn' AND json_extract(CAST(body AS TEXT),'$.state')='pending'`)
 		return err
 	})
+}
+
+// Reconciliation still evaluates every recovery gate. Only an observation-only
+// refresh is omitted; other writers and event kinds retain their normal semantics.
+func (st *sqliteSessionTx) putReconciledRunnerExecution(current, execution runnerExecution) error {
+	comparison := execution
+	comparison.Revision = current.Revision
+	if current.Interruption != nil && execution.Interruption != nil {
+		interruption := *execution.Interruption
+		interruption.ObservedAt = current.Interruption.ObservedAt
+		comparison.Interruption = &interruption
+	}
+	before, err := runnerJSON(current)
+	if err != nil {
+		return err
+	}
+	after, err := runnerJSON(comparison)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(before, after) {
+		// Keep the timestamp of the last meaningful durable observation.
+		return nil
+	}
+	return st.putRunnerExecution(execution)
 }
 
 // This intentionally admits only a durably drained original native context.

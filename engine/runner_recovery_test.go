@@ -16,9 +16,13 @@ import (
 	"testing"
 )
 
-func runnerRecoveryFixture(t *testing.T) (*app, runnerExecution, nativeSession) {
+func runnerRecoveryFixture(t *testing.T, kinds ...string) (*app, runnerExecution, nativeSession) {
 	t.Helper()
-	a, execution := runnerRegressionApp(t, "worker", "pi")
+	kind := "worker"
+	if len(kinds) > 0 {
+		kind = kinds[0]
+	}
+	a, execution := runnerRegressionApp(t, kind, "pi")
 	execution.State, execution.RecoveryPolicy = "interrupted", "resume_drained"
 	execution.ProcessesDrained = true
 	execution.Applied.Harness = "pi"

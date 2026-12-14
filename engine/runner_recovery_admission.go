@@ -37,11 +37,15 @@ type runnerRecoverySettlement struct {
 }
 
 type runnerResumeRequest struct {
-	OperationID        string `json:"operation_id"`
-	ExpectedRevision   string `json:"expected_revision"`
-	ExpectedTurnID     string `json:"expected_turn_id"`
-	ExpectedSessionID  string `json:"expected_session_id"`
-	ExpectedGeneration string `json:"expected_generation"`
+	OperationID         string `json:"operation_id"`
+	ExpectedRevision    string `json:"expected_revision"`
+	ExpectedTurnID      string `json:"expected_turn_id"`
+	ExpectedSessionID   string `json:"expected_session_id"`
+	ExpectedGeneration  string `json:"expected_generation"`
+	ExpectedExecutionID string `json:"expected_execution_id,omitempty"`
+	ExpectedProjectID   string `json:"expected_project_id,omitempty"`
+	ExpectedKey         string `json:"expected_key,omitempty"`
+	RecoveryPolicy      string `json:"recovery_policy,omitempty"`
 }
 
 type runnerResumeResult struct {
@@ -142,6 +146,15 @@ func (s *runnerService) recoveryGatesTx(st *sqliteSessionTx, execution *runnerEx
 		}
 	}
 	block(execution.CancelRequested || group.CancelRequested, "cancelled_or_sealed")
+	if execution.Kind == "coordinator" {
+		var stoppedTurn bool
+		if err := st.tx.QueryRowContext(st.ctx, `SELECT EXISTS(SELECT 1 FROM runner_events
+			WHERE execution_id=? AND type='execution' AND json_extract(body,'$.state')='cancelling'
+			AND json_extract(body,'$.turn_id')=?)`, execution.ID, execution.TurnID).Scan(&stoppedTurn); err != nil {
+			return err
+		}
+		block(stoppedTurn, "cancelled_or_sealed")
+	}
 	block(execution.ProjectGit == nil, "git_identity_capture_missing")
 	block(facts.MCPUnknown > 0 || previous == "mcp_result_unknown", "mcp_result_unknown")
 	block(facts.JobsUnknown > 0, "owned_job_outcome_unknown")
@@ -219,6 +232,41 @@ func runnerResumeFence(execution runnerExecution, body runnerResumeRequest) erro
 }
 
 func (a *app) runnerResumeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.runnerResumeKindHTTP(w, r, "worker")
+}
+
+func (a *app) runnerConversationResumeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.runnerResumeKindHTTP(w, r, "coordinator")
+}
+
+func runnerConversationResumeFence(execution runnerExecution, body runnerResumeRequest) error {
+	if execution.Kind != "coordinator" || execution.State != "interrupted" {
+		return controlError(409, "Only interrupted conversations can resume.")
+	}
+	if body.RecoveryPolicy != "resume_drained" {
+		return controlError(400, "Explicit resume_drained conversation opt-in is required.")
+	}
+	missingOwner := body.ExpectedExecutionID == "" || body.ExpectedProjectID == "" || body.ExpectedKey == ""
+	if missingOwner {
+		return controlError(400, "Exact execution, project and conversation key fences are required.")
+	}
+	if len(body.ExpectedExecutionID) > 200 || len(body.ExpectedProjectID) > 200 || len(body.ExpectedKey) > 200 {
+		return controlError(400, "Conversation ownership identities must be bounded.")
+	}
+	wrongOwner := execution.ID != body.ExpectedExecutionID || execution.ProjectID != body.ExpectedProjectID
+	if wrongOwner || execution.Key != body.ExpectedKey {
+		return controlError(409, "Observed conversation ownership changed; refresh execution evidence.")
+	}
+	if execution.RecoveryPolicy != "" && execution.RecoveryPolicy != body.RecoveryPolicy {
+		return controlError(409, "Conversation recovery policy is incompatible.")
+	}
+	// Reuse the exact boundary comparison without allowing coordinators through
+	// the worker endpoint.
+	execution.Kind = "worker"
+	return runnerResumeFence(execution, body)
+}
+
+func (a *app) runnerResumeKindHTTP(w http.ResponseWriter, r *http.Request, kind string) {
 	owner, err := a.runnerOwner(r)
 	if err != nil {
 		sqlHTTPError(w, err)
@@ -229,7 +277,12 @@ func (a *app) runnerResumeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("runnerId")
-	digest := revision(append([]byte("resume/"+id+"/"), runnerRawJSON(body)...))
+	prefix := "resume/"
+	fence := runnerResumeFence
+	if kind == "coordinator" {
+		prefix, fence = "conversation-resume/", runnerConversationResumeFence
+	}
+	digest := revision(append([]byte(prefix+id+"/"), runnerRawJSON(body)...))
 	var receipt runnerOperation
 	var execution runnerExecution
 	replayed := false
@@ -266,7 +319,7 @@ func (a *app) runnerResumeHTTP(w http.ResponseWriter, r *http.Request) {
 		if execution.IntegrationID != owner {
 			return sql.ErrNoRows
 		}
-		return runnerResumeFence(execution, body)
+		return fence(execution, body)
 	})
 	a.mu.Unlock()
 	if err != nil {
@@ -296,14 +349,23 @@ func (a *app) runnerResumeHTTP(w http.ResponseWriter, r *http.Request) {
 			if execution.IntegrationID != owner {
 				return sql.ErrNoRows
 			}
-			if err := runnerResumeFence(execution, body); err != nil {
+			if err := fence(execution, body); err != nil {
 				return err
 			}
 			if a.closing {
 				return controlError(503, "Engine is stopping; recovery admission is unavailable.")
 			}
+			previousPolicy := execution.RecoveryPolicy
+			if kind == "coordinator" {
+				execution.RecoveryPolicy = body.RecoveryPolicy
+			}
 			if err := a.runner.recoverDrainedTx(st, &execution, proof); err != nil {
 				return err
+			}
+			// Legacy adoption commits with successful fenced admission only. A
+			// blocked attempt cannot enable later automatic recovery implicitly.
+			if kind == "coordinator" && execution.State == "interrupted" {
+				execution.RecoveryPolicy = previousPolicy
 			}
 			if err := st.putRunnerExecution(execution); err != nil {
 				return err

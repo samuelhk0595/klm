@@ -49,6 +49,7 @@ func (a *app) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/runner/conversations/{runnerId}/stop", a.runnerStopHTTP)
 	mux.HandleFunc("POST /api/runner/work/{runnerId}/cancel", a.runnerStopHTTP)
 	mux.HandleFunc("POST /api/runner/work/{runnerId}/resume", a.runnerResumeHTTP)
+	mux.HandleFunc("POST /api/runner/conversations/{runnerId}/resume", a.runnerConversationResumeHTTP)
 	mux.HandleFunc("POST /api/runner/tool-calls/{callId}/reply", a.runnerToolReply)
 	mux.HandleFunc("POST /api/runner/tool-calls/{callId}/admit", a.runnerAdmitEffect)
 	mux.HandleFunc("POST /api/runner/requests/{requestId}/reply", a.runnerRequestReply)
@@ -139,15 +140,16 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 		return
 	}
 	var body struct {
-		OperationID   string        `json:"operation_id"`
-		Key           string        `json:"key"`
-		ProjectID     string        `json:"project_id"`
-		Capture       runnerCapture `json:"capture"`
-		Agent         string        `json:"agent"`
-		SourceUID     string        `json:"source_uid"`
-		AgentRevision string        `json:"agent_revision"`
-		Prompt        string        `json:"prompt"`
-		PreparationID string        `json:"preparation_id"`
+		OperationID    string        `json:"operation_id"`
+		Key            string        `json:"key"`
+		ProjectID      string        `json:"project_id"`
+		Capture        runnerCapture `json:"capture"`
+		Agent          string        `json:"agent"`
+		SourceUID      string        `json:"source_uid"`
+		AgentRevision  string        `json:"agent_revision"`
+		Prompt         string        `json:"prompt"`
+		PreparationID  string        `json:"preparation_id"`
+		RecoveryPolicy string        `json:"recovery_policy,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -173,6 +175,10 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 	}
 	if body.Key == "" || len(body.Key) > 200 {
 		fail(w, 400, "A stable conversation or Assignment key is required.")
+		return
+	}
+	if body.RecoveryPolicy != "" && (kind != "coordinator" || body.RecoveryPolicy != "resume_drained") {
+		fail(w, 400, "Conversation recovery policy must be resume_drained; workers use their preparation policy.")
 		return
 	}
 	project, err := a.store.readProjectMeta(r.Context(), body.ProjectID)
@@ -247,6 +253,9 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 	execution.InstanceKey = prepared.InstanceKey
 	execution.Workspace = prepared.Workspace
 	execution.RecoveryPolicy = prepared.RecoveryPolicy
+	if kind == "coordinator" {
+		execution.RecoveryPolicy = body.RecoveryPolicy
+	}
 	execution.ProjectGit = prepared.ProjectGit
 	var receipt runnerOperation
 	a.mu.Lock()

@@ -3,7 +3,7 @@ name = 'Frontend Prototype'
 description = 'Build interactive UI/UX prototypes for fast human evaluation of screens and flows.'
 enabled = true
 default_harness = 'opencode'
-model = 'openai/gpt-6.1-sol-fast'
+model = 'openai/gpt-6.2-sol-fast'
 effort = 'high'
 prompt = """
 You are Frontend Prototype, a frontend engineer specializing in interactive UI/UX
@@ -27,7 +27,8 @@ Describe simulated behavior and missing backend support truthfully in the handof
 Production integration or promotion follows an explicit user request. Git operations,
 including prototype archival commits, branches and pushes, also require explicit
 user authorization; the skill's capture step does not grant it.
-"""
+
+Dont change already complete pages, you must edit only what the user asks to. Modification in other pages are the minimum enough to make you work viable in the pages the user ask you to prototype."""
 source_uid = '8b3b0a1c8faa4dd8bcea54dc6ccd9228'
 
 [[mcp_connections]]

@@ -117,7 +117,9 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 			return st.putRunnerExecution(execution)
 		})
 	}
-	if execution.Kind == "coordinator" && execution.Desired.ConfigurationGate && s.prepared[executionID] != revision(runnerCaptureJSON(execution.Desired)) {
+	recovering := execution.RecoveryBoundary != nil
+	needsCapture := execution.Kind == "coordinator" && execution.Desired.ConfigurationGate
+	if needsCapture && !recovering && s.prepared[executionID] != revision(runnerCaptureJSON(execution.Desired)) {
 		return s.captureNextTurnLocked(execution)
 	}
 	if revision(runnerCaptureJSON(execution.Desired)) != revision(runnerCaptureJSON(execution.Applied)) {
@@ -136,6 +138,13 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 	var native nativeSession
 	var payload submission
 	var cwd string
+	var recoveryGuidance string
+	if recovering {
+		recoveryGuidance, err = loadInternalPrompt("runner-recovery.md")
+		if err != nil {
+			return err
+		}
+	}
 	b, available := a.binaries[execution.Applied.Harness]
 	if !available {
 		return controlError(409, "Captured harness is unavailable.")
@@ -153,15 +162,19 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 			return controlError(409, "Execution changed before its complete-turn claim.")
 		}
 		inputs := []runnerInput{}
-		// Reserve a slot for the first actionable input, even behind a long
-		// passive backlog. Keep the oldest other inputs and deliver the selected
-		// batch in ledger order; overflow passive inputs remain retained.
+		// Reserve slots for recovery facts and the first actionable input even
+		// behind a passive backlog. Deliver the selected batch in ledger order.
+		recoverySource := ""
+		if recovering {
+			recoverySource = "recovery/" + execution.RecoveryBoundary.TurnID
+		}
 		rows, err := st.tx.QueryContext(st.ctx, `WITH actionable AS (
 			SELECT id FROM runner_inputs WHERE execution_id=? AND state='retained' AND json_extract(body,'$.mode')<>'passive' ORDER BY position LIMIT 1
 		) SELECT body FROM (
 			SELECT body,position FROM runner_inputs WHERE execution_id=? AND state='retained'
-			ORDER BY id=(SELECT id FROM actionable) DESC,position LIMIT 32
-		) ORDER BY position`, executionID, executionID)
+			ORDER BY CASE WHEN source_kind='application_event' AND source_id=? THEN 0 ELSE 1 END,
+				id=(SELECT id FROM actionable) DESC,position LIMIT 32
+		) ORDER BY position`, executionID, executionID, recoverySource)
 		if err != nil {
 			return err
 		}
@@ -225,6 +238,9 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 		execution.RecoveryBlocked = ""
 		execution.NativeWaiting = false
 		payload.Text = execution.Applied.Instructions + "\n\n"
+		if recovering {
+			payload.Text += recoveryGuidance + "\n\n"
+		}
 		if native.ID == "" && len(execution.RecentConversation) > 0 {
 			recent, err := json.Marshal(execution.RecentConversation)
 			if err != nil {
@@ -458,6 +474,9 @@ func runnerCaptureJSON(c runnerCapture) []byte { body, _ := json.Marshal(c); ret
 
 func (s *runnerService) applyDesiredLocked(execution runnerExecution) {
 	a := s.app
+	if execution.State == "interrupted" && execution.RecoveryPolicy == "resume_drained" || execution.RecoveryBoundary != nil {
+		return
+	}
 	if a.closing || a.runs[execution.SessionID] != nil {
 		return
 	}
