@@ -63,6 +63,9 @@ func newDelegationExecution(parent *adapter, runner delegationChildRunner) (*del
 	}
 	ctx, cancel := context.WithCancel(parent.turn.ctx)
 	turnID := newID()
+	if parent.sessionAnalysis() {
+		turnID = parent.turn.runner.TurnID
+	}
 	if parent.turn.graphDelegation != nil {
 		turnID = parent.turn.graphDelegation.Scope.TurnID
 	}
@@ -161,6 +164,17 @@ func (c *delegationExecution) prepare(request DelegationRunRequest, callID, nati
 		a.mu.Unlock()
 		return reply, nil
 	}
+	if c.parent.sessionAnalysis() {
+		var used bool
+		err := a.store.readers.QueryRowContext(fastCtx, `SELECT EXISTS(SELECT 1 FROM data_delegation_batches WHERE x_parentSessionId=?)`, c.parent.id).Scan(&used)
+		if err != nil || used {
+			a.mu.Unlock()
+			if err != nil {
+				return reply, err
+			}
+			return reply, delegationRejected("batch_limit", "Session analysis allows one helper batch.")
+		}
+	}
 	if c.preparing != nil {
 		if c.preparing.request.OperationID != request.OperationID || c.preparing.hash != hash {
 			a.mu.Unlock()
@@ -253,7 +267,7 @@ func (c *delegationExecution) commitPrepared(ctx context.Context, job *delegatio
 	var rejected error
 	err := a.writeSQLLocked(ctx, func(st *sqliteSessionTx) error {
 		parent, err := st.spawnSource(c.parent.id)
-		if c.graphScope() != nil {
+		if c.graphScope() != nil || c.parent.sessionAnalysis() {
 			parent, err = st.sessionMeta(c.parent.id)
 		}
 		if err != nil {

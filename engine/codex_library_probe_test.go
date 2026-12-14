@@ -23,6 +23,20 @@ func TestCodexLibraryProbe(t *testing.T) {
 	if err := validateCodexLibraryBinary(b); err != nil {
 		t.Fatal(err)
 	}
+	// Let the local-model probe consume the exact production controls rather
+	// than maintaining a second list of version-specific discovery switches.
+	if output := os.Getenv("KLM_LIBRARY_PROBE_CONTROLS"); output != "" {
+		if !filepath.IsAbs(output) {
+			t.Fatal("probe controls output must be absolute")
+		}
+		data, err := json.Marshal(codexLibraryControls())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(output, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	cwd := filepath.Join(root, "project")

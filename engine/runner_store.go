@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS runner_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,i
 CREATE INDEX IF NOT EXISTS runner_events_owner ON runner_events(integration_id,seq);
 CREATE TABLE IF NOT EXISTS runner_generations(execution_id TEXT NOT NULL,generation TEXT NOT NULL,session_id TEXT NOT NULL UNIQUE,PRIMARY KEY(execution_id,generation)) STRICT;
 CREATE TABLE IF NOT EXISTS runner_requests(id TEXT PRIMARY KEY,execution_id TEXT NOT NULL,native_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,body BLOB NOT NULL,reply BLOB) STRICT;
-`
+` + runnerProjectOnboardingSchema
 
 func runnerJSON(value any) ([]byte, error) {
 	body, err := json.Marshal(value)
@@ -122,10 +122,20 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 		if err != nil {
 			return err
 		}
+		runnerID := session.RunnerID
 		if !externalSession(session) {
-			continue
+			if session.Role != sessionRoleSubagent || runnerID == "" {
+				continue
+			}
+			err := st.tx.QueryRowContext(st.ctx, `SELECT g.execution_id FROM data_delegation_invocations i JOIN runner_generations g ON g.session_id=i.x_parentSessionId JOIN runner_executions e ON e.id=g.execution_id WHERE i.x_childSessionId=? AND json_extract(e.body,'$.applied.purpose')='session_analysis' LIMIT 1`, session.ID).Scan(&runnerID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 		}
-		execution, err := st.runnerExecution(session.RunnerID)
+		execution, err := st.runnerExecution(runnerID)
 		if err != nil {
 			return err
 		}
@@ -143,17 +153,22 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 					return err
 				}
 				requestID := revision([]byte(execution.ID + "/" + table + "/" + nativeID))
+				if !externalSession(session) {
+					requestID = revision([]byte(requestID + "/" + session.ID))
+				}
 				var previousState string
 				err := st.tx.QueryRowContext(st.ctx, `SELECT state FROM runner_requests WHERE id=?`, requestID).Scan(&previousState)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				if previousState == "callback_lost" || previousState == "unavailable" {
+				recoveryTurn := execution.RecoveryBoundary != nil && execution.RecoveryBoundary.TurnID != execution.TurnID
+				lostAnswer := previousState == "reply_recorded" || previousState == "delivery_failed"
+				if previousState == "callback_lost" || previousState == "unavailable" || (recoveryTurn && lostAnswer) {
 					// A genuinely re-established native callback gets a fresh human
 					// request identity; an old protected answer is never rebound.
 					requestID = revision([]byte(requestID + "/" + execution.TurnID))
 				}
-				body, err := runnerJSON(map[string]any{"id": requestID, "execution_id": execution.ID, "native_id": nativeID, "kind": table, "request": value, "state": "pending"})
+				body, err := runnerJSON(map[string]any{"id": requestID, "execution_id": execution.ID, "source_session_id": session.ID, "native_id": nativeID, "kind": table, "request": value, "state": "pending"})
 				if err != nil {
 					return err
 				}

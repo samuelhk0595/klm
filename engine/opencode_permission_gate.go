@@ -52,6 +52,9 @@ func (p *adapter) openCodePermissionGate(ctx context.Context, raw json.RawMessag
 	if err := p.turn.ctx.Err(); err != nil {
 		return false, err
 	}
+	if p.sessionAnalysis() && !slices.Contains(p.analysisOpenCodeTools(), call.Tool) {
+		return false, errors.New("Tool is outside the captured analysis purpose.")
+	}
 	if p.delegation != nil {
 		if err := p.delegation.gate(ctx, call.Tool); err != nil {
 			return false, err

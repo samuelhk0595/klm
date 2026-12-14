@@ -5,6 +5,7 @@ import "encoding/json"
 const runnerOrigin = "external_runner"
 
 type runnerCapture struct {
+	Purpose           string              `json:"purpose,omitempty"`
 	ExternalRevision  string              `json:"external_revision,omitempty"`
 	ConfigurationGate bool                `json:"configuration_gate,omitempty"`
 	Harness           string              `json:"harness"`
@@ -29,6 +30,8 @@ type runnerExecution struct {
 	RecoveryBlocked    string                      `json:"recovery_blocked,omitempty"`
 	RecoveryAttempts   int                         `json:"recovery_attempts,omitempty"`
 	RecoveryRetryAfter string                      `json:"recovery_retry_after,omitempty"`
+	Interruption       *runnerInterruption         `json:"interruption,omitempty"`
+	RecoveryBoundary   *runnerRecoveryBoundary     `json:"recovery_boundary,omitempty"`
 	RecentConversation []runnerConversationEntry   `json:"recent_conversation,omitempty"`
 	NativeWaiting      bool                        `json:"native_waiting"`
 	ID                 string                      `json:"id"`
@@ -87,15 +90,18 @@ type runnerEvent struct {
 }
 
 type runnerToolCall struct {
-	IsError      bool            `json:"is_error,omitempty"`
-	ID           string          `json:"id"`
-	ExecutionID  string          `json:"execution_id"`
-	TurnID       string          `json:"turn_id"`
-	NativeCallID string          `json:"native_call_id"`
-	Name         string          `json:"name"`
-	Arguments    json.RawMessage `json:"arguments"`
-	State        string          `json:"state"`
-	Reply        json.RawMessage `json:"reply,omitempty"`
+	SourceSessionID string          `json:"source_session_id,omitempty"`
+	AnalysisHelper  bool            `json:"analysis_helper,omitempty"`
+	IsError         bool            `json:"is_error,omitempty"`
+	ReplyTimedOut   bool            `json:"reply_timed_out,omitempty"`
+	ID              string          `json:"id"`
+	ExecutionID     string          `json:"execution_id"`
+	TurnID          string          `json:"turn_id"`
+	NativeCallID    string          `json:"native_call_id"`
+	Name            string          `json:"name"`
+	Arguments       json.RawMessage `json:"arguments"`
+	State           string          `json:"state"`
+	Reply           json.RawMessage `json:"reply,omitempty"`
 }
 
 func externalSession(s Session) bool { return s.Origin == runnerOrigin }

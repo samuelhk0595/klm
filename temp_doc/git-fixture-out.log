@@ -1,0 +1,5 @@
+=== RUN   TestDisposableGitIdentityBrowserFixture
+    delegation_runtime_smoke_test.go:28: fixture ready
+--- PASS: TestDisposableGitIdentityBrowserFixture (480.93s)
+PASS
+ok  	klm/engine	481.051s

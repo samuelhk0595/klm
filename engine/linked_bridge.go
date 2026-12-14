@@ -335,7 +335,9 @@ func (b *linkedBridge) serve(w http.ResponseWriter, r *http.Request) {
 		if params.Name == "graph_invoke" || params.Name == "graph_update_activity" {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(graphToolServerTimeout))
 		}
-		if p!=nil&&p.turn!=nil&&p.turn.runner!=nil{_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(35*time.Second))}
+		if p != nil && p.turn != nil && p.turn.runner != nil {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(35 * time.Second))
+		}
 		value, err := b.call(r.Context(), params.Name, params.Arguments, string(message.ID))
 		text := ""
 		if err != nil {
@@ -366,7 +368,7 @@ func (b *linkedBridge) call(ctx context.Context, name string, raw json.RawMessag
 	if !known {
 		return nil, errors.New("Tool is not available to this turn capability.")
 	}
-	if p.turn.runner != nil {
+	if p.runnerContext() != nil {
 		callID := ""
 		if len(callIDs) > 0 {
 			callID = callIDs[0]
