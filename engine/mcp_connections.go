@@ -191,74 +191,76 @@ func publicMCPConnection(c MCPConnection) map[string]any {
 	return map[string]any{"id": c.ID, "name": c.Name, "revision": c.Revision, "config": c.Config, "credentialsConfigured": c.CredentialID != "", "catalog": c.Catalog, "lastTestAt": c.LastTestAt, "lastTestError": c.LastTestError}
 }
 
+type mcpConnectionSave struct {
+	Name          string              `json:"name"`
+	Revision      string              `json:"revision"`
+	Config        MCPConnectionConfig `json:"config"`
+	Secrets       *mcpCredential      `json:"secrets"`
+	RemoveSecrets bool                `json:"removeSecrets"`
+}
+
 func (a *app) saveMCPConnection(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name          string              `json:"name"`
-		Revision      string              `json:"revision"`
-		Config        MCPConnectionConfig `json:"config"`
-		Secrets       *mcpCredential      `json:"secrets"`
-		RemoveSecrets bool                `json:"removeSecrets"`
-	}
+	var body mcpConnectionSave
 	if !decode(w, r, &body) {
 		return
 	}
-	if _, ok := cleanLabel(body.Name, 100); !ok {
-		fail(w, 400, "Enter a connection name.")
+	c, err := a.saveMCPConnectionConfig(r.Context(), r.PathValue("connectionID"), body, nil)
+	if err != nil {
+		sqlHTTPError(w, err)
 		return
 	}
+	respond(w, 200, publicMCPConnection(c))
+}
+
+// canSaveLocked, when supplied by a turn, rechecks its ownership under a.mu
+// immediately before the library write.
+func (a *app) saveMCPConnectionConfig(ctx context.Context, id string, body mcpConnectionSave, canSaveLocked func() bool) (MCPConnection, error) {
+	if _, ok := cleanLabel(body.Name, 100); !ok {
+		return MCPConnection{}, controlError(400, "Enter a connection name.")
+	}
 	if err := validateMCPConfig(body.Config); err != nil {
-		fail(w, 400, err.Error())
-		return
+		return MCPConnection{}, controlError(400, err.Error())
 	}
 	// Tokens and discovered endpoints can only be produced by OAuth, not injected through CRUD.
 	if body.Secrets != nil {
 		if body.Config.Transport == "http" && body.Config.Auth == "none" && (len(body.Secrets.Headers) > 0 || body.Secrets.Bearer != "" || body.Secrets.ClientSecret != "") {
-			fail(w, 400, "Select manual or OAuth authentication before setting HTTP secrets.")
-			return
+			return MCPConnection{}, controlError(400, "Select manual or OAuth authentication before setting HTTP secrets.")
 		}
 		if body.Secrets.Token != nil || body.Secrets.OAuthConfig != nil || body.Secrets.Resource != "" {
-			fail(w, 400, "OAuth tokens cannot be supplied through connection editing.")
-			return
+			return MCPConnection{}, controlError(400, "OAuth tokens cannot be supplied through connection editing.")
 		}
 		if len(body.Secrets.Environment) > 100 || len(body.Secrets.Headers) > 50 {
-			fail(w, 400, "Too many environment variables or headers.")
-			return
+			return MCPConnection{}, controlError(400, "Too many environment variables or headers.")
 		}
 		for key, value := range body.Secrets.Environment {
 			if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
-				fail(w, 400, "Invalid environment variable.")
-				return
+				return MCPConnection{}, controlError(400, "Invalid environment variable.")
 			}
 		}
 		for key, value := range body.Secrets.Headers {
 			if !regexp.MustCompile(`^[A-Za-z0-9-]+$`).MatchString(key) || strings.ContainsAny(value, "\r\n\x00") || slices.Contains([]string{"host", "content-length", "connection", "cookie", "mcp-session-id", "mcp-protocol-version"}, strings.ToLower(key)) {
-				fail(w, 400, "Invalid or reserved secret header.")
-				return
+				return MCPConnection{}, controlError(400, "Invalid or reserved secret header.")
 			}
 		}
 	}
 	a.libraryMu.Lock()
 	defer a.libraryMu.Unlock()
 	a.mu.Lock()
-	old, exists, readErr := a.mcpConnectionLocked(r.Context(), r.PathValue("connectionID"))
+	old, exists, readErr := a.mcpConnectionLocked(ctx, id)
 	connectionCount := len(a.state.MCPConnections)
 	recovering := len(a.state.LibraryDeletions) > 0
 	a.mu.Unlock()
 	if readErr != nil {
-		sqlHTTPError(w, readErr)
-		return
+		return MCPConnection{}, readErr
 	}
 	if recovering {
-		fail(w, 409, "A library deletion needs recovery before editing connections.")
-		return
+		return MCPConnection{}, controlError(409, "A library deletion needs recovery before editing connections.")
 	}
 	if !exists && connectionCount >= 64 {
-		fail(w, 409, "Library supports at most 64 MCP connections.")
-		return
+		return MCPConnection{}, controlError(409, "Library supports at most 64 MCP connections.")
 	}
-	if r.PathValue("connectionID") != "" && (!exists || old.Revision != body.Revision) {
-		fail(w, 409, "Connection changed. Reload before saving.")
-		return
+	if id != "" && (!exists || old.Revision != body.Revision) {
+		return MCPConnection{}, controlError(409, "Connection changed. Reload before saving.")
 	}
 	c := MCPConnection{ID: old.ID, Name: strings.TrimSpace(body.Name), Config: body.Config, CredentialID: old.CredentialID}
 	if !exists {
@@ -272,16 +274,18 @@ func (a *app) saveMCPConnection(w http.ResponseWriter, r *http.Request) {
 	if body.Secrets != nil {
 		blob, err = a.protectCredential(*body.Secrets)
 		if err != nil {
-			fail(w, 500, err.Error())
-			return
+			return MCPConnection{}, controlError(500, err.Error())
 		}
 		c.CredentialID = newID()
 	}
 	c.Revision = newID()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if canSaveLocked != nil && (ctx.Err() != nil || !canSaveLocked()) {
+		return MCPConnection{}, errors.New("Tool turn is no longer active.")
+	}
 	if a.store != nil {
-		err = a.sqlSaveMCPConnectionLocked(r.Context(), c, old, exists, blob)
+		err = a.sqlSaveMCPConnectionLocked(ctx, c, old, exists, blob)
 	} else {
 		err = a.commitLocked(func(d *diskState) {
 			if d.MCPConnections == nil {
@@ -298,10 +302,9 @@ func (a *app) saveMCPConnection(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if err != nil {
-		fail(w, 503, err.Error())
-		return
+		return MCPConnection{}, err
 	}
-	respond(w, 200, publicMCPConnection(c))
+	return c, nil
 }
 
 func (a *app) testMCPConnection(w http.ResponseWriter, r *http.Request) {

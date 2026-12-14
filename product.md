@@ -842,6 +842,12 @@ and installation-format instructions into each KLM Agent turn on Pi, OpenCode an
 Codex, together with the absolute engine-user library path. Native installers' or
 discovery skills' `.agents/skills` defaults do not choose the KLM destination.
 
+On the user's explicit request, KLM Agent can register a stdio or Streamable HTTP
+connection in the shared Library with its private `mcp_connection_add` tool.
+Registration saves non-secret configuration without starting the server, discovering
+tools or changing selections. Credentials, OAuth and **Test connection** remain in
+Settings → Library.
+
 The status-row Library button replaces the reference skill/MCP counts and opens
 the selection for its actual composer conversation, including overlays and Focus.
 Side conversations expose Library in Session options without status-row counts.

@@ -1931,6 +1931,13 @@ point. No runtime/package is installed implicitly. A test of an execution-relati
 stdio connection requires temporarily configuring a fixed directory; actual graph
 activations always resolve their own directories/worktrees.
 
+The KLM Agent's private `mcp_connection_add` tool accepts `{name, config}` on the
+user's explicit request and uses the same Library validation and storage as the
+client. It returns `{connectionId, name, outcome, catalogDiscovered}` with outcome
+`created` and `catalogDiscovered: false`. It saves non-secret configuration only;
+credentials, authentication and testing remain in Settings → Library. Registration
+does not change any session or agent's Library selection.
+
 Streamable HTTP uses JSON/SSE protocol sessions, not legacy HTTP+SSE. Credentials
 are secret environment/header/bearer values or OAuth credentials protected with
 Windows per-user DPAPI or Linux AES-256-GCM in private engine state. Linux's
