@@ -48,7 +48,7 @@ func (p *adapter) writeDelegationAssets(dir string) (string, string, error) {
 	if p.delegation == nil && p.turn.delegationChild == nil {
 		return "", "", nil
 	}
-	files, err := delegationAssetFiles(DelegationAssetConfig{Enabled: true, ParentRole: p.role, BridgeURL: p.bridge.url, BridgeToken: p.bridge.token})
+	files, err := delegationAssetFiles(DelegationAssetConfig{Enabled: true, ParentRole: p.role, BridgeURL: p.bridge.url, BridgeToken: p.bridge.token, ScopedTools: p.analysisOpenCodeTools()})
 	if err != nil {
 		return "", "", err
 	}

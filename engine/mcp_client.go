@@ -566,6 +566,11 @@ func (p *adapter) externalMCPTool(name string) bool {
 }
 
 func (p *adapter) callExternalMCP(ctx context.Context, name string, raw json.RawMessage, callID string) (*mcp.CallToolResult, error) {
+	if p.sessionAnalysis() && p.delegation != nil {
+		if err := p.delegation.gate(ctx, name); err != nil {
+			return nil, err
+		}
+	}
 	if p.turn.runner != nil {
 		p.turn.runner.mu.Lock()
 		uncertain := len(p.turn.runner.uncertainMCP) > 0

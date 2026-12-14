@@ -122,10 +122,20 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 		if err != nil {
 			return err
 		}
+		runnerID := session.RunnerID
 		if !externalSession(session) {
-			continue
+			if session.Role != sessionRoleSubagent || runnerID == "" {
+				continue
+			}
+			err := st.tx.QueryRowContext(st.ctx, `SELECT g.execution_id FROM data_delegation_invocations i JOIN runner_generations g ON g.session_id=i.x_parentSessionId JOIN runner_executions e ON e.id=g.execution_id WHERE i.x_childSessionId=? AND json_extract(e.body,'$.applied.purpose')='session_analysis' LIMIT 1`, session.ID).Scan(&runnerID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 		}
-		execution, err := st.runnerExecution(session.RunnerID)
+		execution, err := st.runnerExecution(runnerID)
 		if err != nil {
 			return err
 		}
@@ -143,6 +153,9 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 					return err
 				}
 				requestID := revision([]byte(execution.ID + "/" + table + "/" + nativeID))
+				if !externalSession(session) {
+					requestID = revision([]byte(requestID + "/" + session.ID))
+				}
 				var previousState string
 				err := st.tx.QueryRowContext(st.ctx, `SELECT state FROM runner_requests WHERE id=?`, requestID).Scan(&previousState)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -153,7 +166,7 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 					// request identity; an old protected answer is never rebound.
 					requestID = revision([]byte(requestID + "/" + execution.TurnID))
 				}
-				body, err := runnerJSON(map[string]any{"id": requestID, "execution_id": execution.ID, "native_id": nativeID, "kind": table, "request": value, "state": "pending"})
+				body, err := runnerJSON(map[string]any{"id": requestID, "execution_id": execution.ID, "source_session_id": session.ID, "native_id": nativeID, "kind": table, "request": value, "state": "pending"})
 				if err != nil {
 					return err
 				}
@@ -173,13 +186,25 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 	return nil
 }
 
+// Runner generations and their descendants are private even when a helper uses
+// the ordinary delegation runtime and therefore has no external Origin.
+func (s *sqliteStore) runnerScopedSession(ctx context.Context, id string) (bool, error) {
+	var scoped bool
+	err := s.readers.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id,parent_id) AS (
+ SELECT id,parent_id FROM data_sessions WHERE id=?
+ UNION
+ SELECT s.id,s.parent_id FROM data_sessions s JOIN ancestors a ON s.id=a.parent_id
+) SELECT EXISTS(SELECT 1 FROM ancestors a JOIN runner_generations g ON g.session_id=a.id)`, id).Scan(&scoped)
+	return scoped, err
+}
+
 func (a *app) ordinaryRunnerChanges(changes sqliteSessionChanges) sqliteSessionChanges {
 	delete(changes.Invalidated, "runner")
 	external := false
 	ordinary := false
 	for id := range changes.Sessions {
-		session, err := a.store.readSessionMeta(context.Background(), id)
-		if err == nil && externalSession(session) {
+		scoped, err := a.store.runnerScopedSession(context.Background(), id)
+		if err != nil || scoped {
 			external = true
 			delete(changes.Sessions, id)
 		} else {
@@ -200,9 +225,8 @@ func (a *app) ordinaryRunnerChanges(changes sqliteSessionChanges) sqliteSessionC
 	for table, ids := range changes.Records {
 		kept := []string{}
 		for _, id := range ids {
-			var owner string
-			err := a.store.readers.QueryRow(`SELECT session_id FROM runner_executions WHERE session_id=?`, id).Scan(&owner)
-			if errors.Is(err, sql.ErrNoRows) {
+			scoped, err := a.store.runnerScopedSession(context.Background(), id)
+			if err == nil && !scoped {
 				kept = append(kept, id)
 			}
 		}

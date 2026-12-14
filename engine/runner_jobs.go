@@ -17,6 +17,7 @@ import (
 )
 
 type runnerJob struct {
+	SourceSessionID   string                      `json:"source_session_id,omitempty"`
 	ProjectGit        *ProjectGitIdentitySnapshot `json:"project_git,omitempty"`
 	Command           string                      `json:"command"`
 	Directory         string                      `json:"directory"`
@@ -102,6 +103,9 @@ func (s *runnerService) saveJobState(job runnerJob, admission bool) error {
 }
 
 func (s *runnerService) jobCall(ctx context.Context, p *adapter, name, callID string, raw json.RawMessage) (any, error) {
+	if p.sessionAnalysis() {
+		return nil, controlError(403, "Runner jobs are unavailable for session analysis.")
+	}
 	started := time.Now()
 	var args struct {
 		Command string `json:"command"`
@@ -152,7 +156,8 @@ func (s *runnerService) jobCall(ctx context.Context, p *adapter, name, callID st
 		// Only captured references enter the digest. Projected authority, payloads
 		// and ambient credentials never become durable job metadata or hashes.
 		intent := runnerJob{
-			Command: args.Command, Directory: p.cwd, Shell: shell, ProjectGit: p.turn.projectGit,
+			SourceSessionID: p.id,
+			Command:         args.Command, Directory: p.cwd, Shell: shell, ProjectGit: p.turn.projectGit,
 			EnvironmentDigest: revision(runnerRawJSON(p.turn.projectGit)),
 		}
 		args.JobID = revision([]byte(p.turn.runner.ExecutionID + "/" + p.turn.runner.TurnID + "/" + callID))

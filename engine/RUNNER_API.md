@@ -10,10 +10,10 @@ SQLite publication schema 6 adds the `runner_*` admission, input, operation,
 application-call, request, generation, event and job ledgers. Ordinary sessions
 keep their existing metadata and behavior. Runner technical sessions have
 immutable `origin=external_runner`, integration/execution identity and
-`runner_coordinator` or `runner_worker` role. Public ordinary session routes,
+`runner_coordinator`, `runner_worker` or purpose-bound `runner_analysis` role. Public ordinary session routes,
 subscriptions and projections exclude them. External adapters select the
 application manifest positively and do not receive ordinary linked/general-agent,
-graph or delegation tools. Both external roles capture YOLO without editing
+graph or ordinary delegation tools. External roles capture YOLO without editing
 personal defaults or saved Agent definitions.
 
 The application owns business identity and objective assessment. KLM owns native
@@ -146,8 +146,8 @@ Wire and receipt compatibility is unchanged. All legacy workspace fields and JSO
 tags remain, including their non-omitted empty-string encoding: `path`, `base`,
 `base_commit`, `initial_head`, `project_root`, `common_git_dir`,
 `worktree_git_dir`, `directory_identity`, `common_git_identity` and
-`worktree_git_identity`. Preparation/create request structs, field order and
-marshalled digest encoding are unchanged; no new request fields were added.
+`worktree_git_identity`. Legacy preparation/create fields, field order and
+marshalled digest encoding remain unchanged when optional purpose fields are absent.
 Original receipts, captures, observed facts and native IDs remain immutable and
 readable, including earlier linked-worktree preparations. An original receipt
 retry returns its original result, not refreshed directory observations.
@@ -303,6 +303,95 @@ therefore preserves the same database/key backup and explicit missing-key rules.
 Question answers, permission decisions and elicitation actions are separate; none
 becomes new human graph/session authorization. External grants cannot enter
 personal project/global rule scopes.
+
+## Session analysis purpose — December 1
+
+`capture.purpose:"session_analysis"` is an optional, immutable tool profile.
+Missing purpose retains ordinary runner behavior. Require the positive
+`extensions.session_analysis`, `extensions.runner_evidence` and
+`extensions.analysis_helpers` flags and the selected harness's
+`mechanisms.session_analysis`. The mechanism is advertised only for a recorded
+native restricted-tool probe on that platform/version. Managed installation
+compatibility alone does not enable analysis.
+
+Prepare through `POST /captures` with an explicit runtime, Library selection,
+instructions, application tool manifest and instance key. KLM allocates an empty
+owned `analysis-scratch` directory instead of using the caller's workspace.
+Saved-Agent overrides, configuration gates and `resume_drained` are unavailable
+for this purpose. Admit through `POST /work` using the resulting preparation ID.
+The capture retains an empty project Git identity projection; it needs no command
+credentials. Confirmed process/helper/effect settlement precedes owned scratch
+cleanup. Uncertain drainage retains the scratch.
+
+The analysis catalog omits runner jobs and native commands, arbitrary filesystem
+read/write/edit, patching, native delegation and conversation/graph administration.
+Pi uses the active-tool list and a pre-tool hook. OpenCode uses controlled native
+tools/permissions and an unconditional pre-tool policy. Codex disables native
+execution/image/browser/delegation features and rejects command/file/permission
+approval callbacks. Dispatch and native permission handling retain the restriction
+under YOLO. Questions and normal selected Library consultations/elicitation keep
+their existing handling. This is a model tool restriction, not an OS sandbox or
+a certification that selected external servers are read-only.
+
+`selected_skill_read` reads only assets of frozen selected skills, through an owned
+root and snapshot validation. Arguments are `{name,path?,offset?}`; `SKILL.md` is
+the default. Replies contain at most 32 KiB, base64 `data`, a text representation
+when valid UTF-8, revision, offsets and EOF. It grants no command execution.
+
+The primary analyzer has the existing engine-owned `subagent_run` replacement and
+`subagent_output_read`. One optional batch accepts 1–8 fresh leaf children, with
+at most four executing. Runtime/model/effort and selected skill snapshots are
+frozen from the parent; helper MCP selections are empty. Saved specialists,
+runtime overrides, inherit-all, reuse and recursion are rejected. The native
+wrapper blocks until every admitted child settles, and application/Library
+dispatch also prevents the parent continuing while the batch is active. Stop
+cancels and joins running and queued children. Helpers keep actual native history
+and durable invocation/batch relationships; their records include
+`analysis_execution_id`, which the application maps to its analysis identity.
+
+Helper application calls retain the parent's `execution_id`/`turn_id` and add
+`source_session_id` plus `analysis_helper:true`. Admit validates the actual live
+child and its persisted invocation. Native call IDs are namespaced internally per
+child, while the payload preserves the native ID. Helpers cannot publish with
+`primary_report:true`. The application must preserve the helper metadata and
+enforce its own artifact/report ownership. Helper questions appear in the parent
+work's retained requests and reply through its existing exact request endpoint.
+
+Both `/tool-calls/{callId}/admit` and `/reply` accept optional
+`source_session_id` / `analysis_helper` fields and reject mismatches against the
+persisted call. Omitted fields retain older callers' receipt digests. Reply records
+may settle an already-admitted effect after cancellation; they do not authorize a
+new effect. The focused helper fixture covers the application's actual metadata
+payload and rejection of another child's identity.
+
+Additional routes under `/api/runner/work/{workId}`:
+
+| Route | Contract |
+| --- | --- |
+| `GET /evidence/sources?after=…` | Up to 128 source records, `coverage`, `next_after`, `has_more`. Continue with the opaque `next_after` until exhausted. Enumerates every retained generation, proven engine/native descendants and retained job output. |
+| `GET /evidence/events?source_id=…&through=…&after=…&limit=…&query=…&type=…` | Frozen source ID and upper ordinal are required. Returns all retained event types, digest-bound references, bounded data/snippets and opaque `next_after`/`has_more`. Search has a 128-row/2 MiB scan budget; an empty match page can still require continuation inside a large event. |
+| `GET /evidence/content?source_id=…&ordinal=…&digest=…&offset=…` | Existing base64 `data`, offsets, total bytes, digest and `hasMore` envelope; ownership and frozen revision/digest are checked. Job output uses the same envelope with raw command bytes. |
+| `GET /helpers` | Durable helper identity, title, invocation state/activity, outcome error and parent/batch identity. |
+| `GET /history` and `GET /content` with `source_session_id` | Existing native envelopes for an owned generation or a proven analysis helper; unrelated sessions are rejected. |
+
+Treat `source_id`, source-pagination `next_after` and event-search `next_after` as
+opaque strings. `session_id` is separate native-history routing metadata and must
+not replace a frozen evidence source ID. Sources pin the observed database
+revision; events changed after that cut return `unavailable` metadata instead of
+new bytes. Content uses the exact citation digest. Finalized job evidence pins its
+retained output digest and verifies owned file bytes before exposure, with a
+bounded integrity deadline. Missing original job-generation/time provenance and
+unrecorded native children/transcripts remain explicit coverage gaps.
+
+Focused Windows amd64 native evidence: Pi 0.85.1 active parent/helper catalogs and
+direct pre-tool denials; OpenCode 1.18.35 actual local fixture model catalogs,
+selected external parent tools, empty helper MCPs and direct preflight denials;
+Codex 0.153.4 local fixture model catalogs with only gateway/resource/question
+tools and the primary-only dynamic helper tool. No real inference or upstream
+provider/MCP operation is involved. Reproduce with
+`node probes/session-analysis-pi.mjs <installed-pi-package>` and
+`KLM_RUN_ANALYSIS_NATIVE_PROBES=1 go test -run '^TestRunnerAnalysisNative(Codex|OpenCode)Surface$' -count=1 -v .`.
+Source fixtures are in [runner_analysis_test.go](runner_analysis_test.go).
 
 ## Recorded checks and acceptance boundary
 

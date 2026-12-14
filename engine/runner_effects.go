@@ -17,7 +17,9 @@ func (a *app) runnerAdmitEffect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		OperationID string `json:"operation_id"`
+		OperationID     string `json:"operation_id"`
+		SourceSessionID string `json:"source_session_id,omitempty"`
+		AnalysisHelper  *bool  `json:"analysis_helper,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -27,6 +29,9 @@ func (a *app) runnerAdmitEffect(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	err = a.writeSQLLocked(r.Context(), func(st *sqliteSessionTx) error {
 		digest := revision([]byte("effect/" + r.PathValue("callId")))
+		if body.SourceSessionID != "" || body.AnalysisHelper != nil {
+			digest = revision(append([]byte("effect/"+r.PathValue("callId")+"/"), runnerRawJSON(body)...))
+		}
 		var err error
 		receipt, err = st.runnerReceipt(owner, body.OperationID, digest, nil)
 		if err == nil {
@@ -43,6 +48,9 @@ func (a *app) runnerAdmitEffect(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(encoded, &call); err != nil {
 			return err
 		}
+		if body.SourceSessionID != "" && body.SourceSessionID != call.SourceSessionID || body.AnalysisHelper != nil && *body.AnalysisHelper != call.AnalysisHelper {
+			return controlError(409, "Application effect helper identity does not match the persisted native call.")
+		}
 		execution, err := st.runnerExecution(call.ExecutionID)
 		if err != nil {
 			return err
@@ -54,6 +62,12 @@ func (a *app) runnerAdmitEffect(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		t := a.runs[execution.SessionID]
+		if call.AnalysisHelper {
+			if err := st.validateAnalysisHelperCall(execution, call); err != nil {
+				return err
+			}
+			t = a.runs[call.SourceSessionID]
+		}
 		if call.State != "pending" || execution.State != "running" || execution.TurnID != call.TurnID || t == nil || t.ctx.Err() != nil {
 			return controlError(409, "Application effect belongs to a sealed or inactive turn.")
 		}
