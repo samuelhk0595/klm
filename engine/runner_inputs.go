@@ -1,12 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
-	"strings"
+	"io"
 )
 
-func (p *adapter) runnerNativeInput(text string, boundary bool) error {
+func (p *adapter) runnerNativeInput(content any, boundary bool) error {
 	if p.turn.runner == nil {
 		return nil
 	}
@@ -31,12 +32,21 @@ func (p *adapter) runnerNativeInput(text string, boundary bool) error {
 				rows.Close()
 				return err
 			}
-			if input.TurnID == p.turn.runner.TurnID && (boundary || strings.Contains(text, "Input "+id+" (")) {
+			if input.TurnID == p.turn.runner.TurnID {
 				ids = append(ids, id)
 			}
 		}
 		if err := rows.Close(); err != nil {
 			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if !boundary && len(ids) > 0 {
+			ids, err = runnerNativeInputMatches(content, ids)
+			if err != nil {
+				return err
+			}
 		}
 		for _, id := range ids {
 			if err := st.runnerInputState(id, "included"); err != nil {
@@ -52,6 +62,49 @@ func (p *adapter) runnerNativeInput(text string, boundary bool) error {
 		}
 		return nil
 	})
+}
+
+// Native user content can be a projected source range rather than a resident
+// string. Match the same exact input markers without materializing the message.
+func runnerNativeInputMatches(content any, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	r, err := nativeTextReader(content)
+	if err != nil {
+		return nil, err
+	}
+	markers := make([][]byte, len(ids))
+	matched := make([]bool, len(ids))
+	longest := 0
+	for i, id := range ids {
+		markers[i] = []byte("Input " + id + " (")
+		longest = max(longest, len(markers[i]))
+	}
+	buffer := make([]byte, protocolChunkSize+longest)
+	carry := 0
+	for {
+		n, err := r.Read(buffer[carry:])
+		size := carry + n
+		for i, marker := range markers {
+			matched[i] = matched[i] || bytes.Contains(buffer[:size], marker)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		carry = min(longest-1, size)
+		copy(buffer, buffer[size-carry:size])
+	}
+	result := []string{}
+	for i, id := range ids {
+		if matched[i] {
+			result = append(result, id)
+		}
+	}
+	return result, nil
 }
 
 func (st *sqliteSessionTx) runnerSteeringState(inputID, state, turnID string) error {

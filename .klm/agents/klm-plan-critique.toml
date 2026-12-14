@@ -2,7 +2,7 @@ skills = ['code-review', 'golang-code-style', 'handoff', 'impeccable', 'ui-ux-pr
 name = 'KLM Plan Critique'
 enabled = true
 default_harness = 'opencode'
-model = 'openai/gpt-6.1-sol-fast'
+model = 'openai/gpt-6.1-sol'
 effort = 'high'
 prompt = """
 # Role: Plan Critic

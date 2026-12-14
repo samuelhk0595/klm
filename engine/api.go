@@ -194,7 +194,12 @@ func (a *app) routes() http.Handler {
 		if a.store != nil && strings.HasPrefix(r.URL.Path, "/api/sessions/") {
 			parts := strings.Split(r.URL.Path, "/")
 			if len(parts) > 3 {
-				if session, err := a.store.readSessionMeta(r.Context(), parts[3]); err == nil && externalSession(session) {
+				scoped, err := a.store.runnerScopedSession(r.Context(), parts[3])
+				if err != nil {
+					sqlHTTPError(w, err)
+					return
+				}
+				if scoped {
 					fail(w, 404, "Conversation not found.")
 					return
 				}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -84,7 +85,32 @@ func (a *app) runnerPrepareHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Project not found.")
 		return
 	}
-	workspace, err := inspectRunnerWorkspace(r.Context(), project, body.Workspace)
+	var workspace *runnerWorkspace
+	var scratchPath string
+	retainScratch := false
+	defer func() {
+		if scratchPath != "" && !retainScratch {
+			_ = os.RemoveAll(scratchPath)
+		}
+	}()
+	if body.Capture.Purpose == runnerAnalysisPurpose {
+		if body.Agent != "" || body.RecoveryPolicy != "" {
+			fail(w, 400, "Analysis uses its explicit frozen configuration without saved-agent or automatic recovery overrides.")
+			return
+		}
+		root := filepath.Join(a.dir, "analysis-scratch")
+		if err = os.MkdirAll(root, 0700); err == nil {
+			var scratch string
+			scratch, err = os.MkdirTemp(root, "analysis-")
+			if err == nil {
+				scratchPath = scratch
+				workspace = &runnerWorkspace{Path: scratch}
+				workspace.DirectoryIdentity, _ = runnerDirectoryIdentity(scratch)
+			}
+		}
+	} else {
+		workspace, err = inspectRunnerWorkspace(r.Context(), project, body.Workspace)
+	}
 	if err != nil {
 		sqlHTTPError(w, err)
 		return
@@ -128,7 +154,11 @@ func (a *app) runnerPrepareHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	prepared.ProjectGit, err = a.captureProjectGitIdentities(r.Context(), project.ID)
+	if prepared.Capture.Purpose == runnerAnalysisPurpose {
+		prepared.ProjectGit = &ProjectGitIdentitySnapshot{ProjectID: project.ID, Identities: []ProjectGitIdentityReference{}}
+	} else {
+		prepared.ProjectGit, err = a.captureProjectGitIdentities(r.Context(), project.ID)
+	}
 	if err != nil {
 		a.mu.Unlock()
 		sqlHTTPError(w, err)
@@ -145,6 +175,12 @@ func (a *app) runnerPrepareHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		sqlHTTPError(w, err)
 		return
+	}
+	if scratchPath != "" {
+		var saved runnerPreparation
+		if json.Unmarshal(receipt.Result, &saved) == nil && saved.Workspace != nil && saved.Workspace.Path == scratchPath {
+			retainScratch = true
+		}
 	}
 	respond(w, 200, receipt)
 }

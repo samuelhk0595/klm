@@ -28,6 +28,9 @@ func cloneDelegationCapture(value AgentExecutionCapture) AgentExecutionCapture {
 // Discovery/capture happens outside app.mu and SQL writer transactions. The
 // admission transaction still rechecks owner/Stop/source/binding/child leases.
 func (p *adapter) prepareDelegationChildren(ctx context.Context, request DelegationRunRequest) ([]preparedDelegationChild, error) {
+	if p.sessionAnalysis() {
+		return p.prepareAnalysisChildren(ctx, request)
+	}
 	if p.turn.graphDelegation != nil {
 		return p.prepareFrozenGraphChildren(ctx, request)
 	}
@@ -201,7 +204,11 @@ func (st *sqliteSessionTx) admitPreparedDelegation(parent Session, batch Delegat
 		child := item.Session
 		if item.Child == nil {
 			child = Session{ID: newID(), ParentID: parent.ID, ProjectID: parent.ProjectID, Role: sessionRoleSubagent, Title: subagentTitle(item.Request.Title), Workspace: parent.Workspace, Harness: item.Capture.Config.Harness, Model: item.Capture.Config.Model, Effort: item.Capture.Config.Effort, YOLO: parent.YOLO, Status: "idle", CreatedAt: now(), UpdatedAt: now()}
-			if batch.Graph != nil {
+			if parent.Role == runnerAnalysisRole {
+				child.RunnerID = parent.RunnerID
+				child.IntegrationID = parent.IntegrationID
+			}
+			if batch.Graph != nil || parent.Role == runnerAnalysisRole {
 				child.ExecutionCWD = item.CWD
 			}
 			if err := st.createSession(child, dataDir); err != nil {
@@ -255,6 +262,9 @@ func (st *sqliteSessionTx) admitPreparedDelegation(parent Session, batch Delegat
 		}
 		invocation := DelegationInvocationRecord{Version: 1, ID: newID(), BatchID: batch.ID, Key: item.Request.Key, Ordinal: index, ChildSessionID: child.ID, ParentSessionID: parent.ID, ParentTurnID: batch.ParentTurnID, State: DelegationInvocationAdmitted, Capture: item.Capture, ExecutionCWD: item.CWD, Task: item.Request.Task, CreatedAt: now(), EventStart: start}
 		invocation.Graph = batch.Graph
+		if parent.Role == runnerAnalysisRole {
+			invocation.AnalysisExecutionID = parent.RunnerID
+		}
 		if item.Binding != nil {
 			invocation.BindingRevision = item.Binding.Revision
 		}

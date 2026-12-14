@@ -12,6 +12,8 @@ import (
 )
 
 func (a *app) runnerRoutes(mux *http.ServeMux) {
+	a.runnerEvidenceRoutes(mux)
+	a.runnerProjectOnboardingRoutes(mux, projectGitIdentityVerifierForBuild())
 	mux.HandleFunc("GET /api/runner/capabilities", a.runnerCapabilities)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-fields", a.runnerIssueFieldsHTTP)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-field-organizations", a.runnerIssueFieldsHTTP)
@@ -46,6 +48,8 @@ func (a *app) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/runner/conversations/{runnerId}/configuration", a.runnerConfiguration)
 	mux.HandleFunc("POST /api/runner/conversations/{runnerId}/stop", a.runnerStopHTTP)
 	mux.HandleFunc("POST /api/runner/work/{runnerId}/cancel", a.runnerStopHTTP)
+	mux.HandleFunc("POST /api/runner/work/{runnerId}/resume", a.runnerResumeHTTP)
+	mux.HandleFunc("POST /api/runner/conversations/{runnerId}/resume", a.runnerConversationResumeHTTP)
 	mux.HandleFunc("POST /api/runner/tool-calls/{callId}/reply", a.runnerToolReply)
 	mux.HandleFunc("POST /api/runner/tool-calls/{callId}/admit", a.runnerAdmitEffect)
 	mux.HandleFunc("POST /api/runner/requests/{requestId}/reply", a.runnerRequestReply)
@@ -136,15 +140,16 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 		return
 	}
 	var body struct {
-		OperationID   string        `json:"operation_id"`
-		Key           string        `json:"key"`
-		ProjectID     string        `json:"project_id"`
-		Capture       runnerCapture `json:"capture"`
-		Agent         string        `json:"agent"`
-		SourceUID     string        `json:"source_uid"`
-		AgentRevision string        `json:"agent_revision"`
-		Prompt        string        `json:"prompt"`
-		PreparationID string        `json:"preparation_id"`
+		OperationID    string        `json:"operation_id"`
+		Key            string        `json:"key"`
+		ProjectID      string        `json:"project_id"`
+		Capture        runnerCapture `json:"capture"`
+		Agent          string        `json:"agent"`
+		SourceUID      string        `json:"source_uid"`
+		AgentRevision  string        `json:"agent_revision"`
+		Prompt         string        `json:"prompt"`
+		PreparationID  string        `json:"preparation_id"`
+		RecoveryPolicy string        `json:"recovery_policy,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -172,12 +177,20 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 		fail(w, 400, "A stable conversation or Assignment key is required.")
 		return
 	}
+	if body.RecoveryPolicy != "" && (kind != "coordinator" || body.RecoveryPolicy != "resume_drained") {
+		fail(w, 400, "Conversation recovery policy must be resume_drained; workers use their preparation policy.")
+		return
+	}
 	project, err := a.store.readProjectMeta(r.Context(), body.ProjectID)
 	if err != nil || project.Removed {
 		fail(w, 404, "Project not found.")
 		return
 	}
 	if body.PreparationID == "" {
+		if body.Capture.Purpose == runnerAnalysisPurpose {
+			fail(w, 400, "Session analysis requires an immutable preparation and owned scratch directory.")
+			return
+		}
 		project.Folder, err = runnerCanonicalDirectory(project.Folder)
 		if err != nil {
 			sqlHTTPError(w, err)
@@ -240,6 +253,9 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 	execution.InstanceKey = prepared.InstanceKey
 	execution.Workspace = prepared.Workspace
 	execution.RecoveryPolicy = prepared.RecoveryPolicy
+	if kind == "coordinator" {
+		execution.RecoveryPolicy = body.RecoveryPolicy
+	}
 	execution.ProjectGit = prepared.ProjectGit
 	var receipt runnerOperation
 	a.mu.Lock()
@@ -277,6 +293,9 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 				return err
 			}
 			session := Session{ID: execution.SessionID, Origin: runnerOrigin, IntegrationID: owner, RunnerID: execution.ID, Role: "runner_" + kind, ProjectID: project.ID, Title: "External execution", Harness: capture.Harness, Model: capture.Model, Effort: capture.Effort, YOLO: true, Status: "idle", ExecutionCWD: project.Folder, CreatedAt: now(), UpdatedAt: now(), Capabilities: ConversationCapabilities{Desired: capture.Selection}}
+			if capture.Purpose == runnerAnalysisPurpose {
+				session.Role = runnerAnalysisRole
+			}
 			if err := st.createSession(session, a.dir); err != nil {
 				return err
 			}
@@ -308,6 +327,22 @@ func (a *app) runnerCreate(w http.ResponseWriter, r *http.Request, kind string) 
 }
 
 func (a *app) validateRunnerCapture(ctx context.Context, capture runnerCapture, project Project) (runnerCapture, error) {
+	if capture.Purpose != "" && capture.Purpose != runnerAnalysisPurpose {
+		return capture, controlError(400, "Unknown captured runner purpose.")
+	}
+	if capture.Purpose == runnerAnalysisPurpose {
+		if err := a.checkSessionAnalysisAdapter(capture.Harness); err != nil {
+			return capture, err
+		}
+		if capture.ConfigurationGate {
+			return capture, controlError(400, "Session analysis captures are immutable.")
+		}
+		for _, tool := range capture.Manifest {
+			if analysisReservedTool(str(tool, "name")) {
+				return capture, controlError(400, "Analysis manifest contains a native execution or reserved asset tool.")
+			}
+		}
+	}
 	if capture.Model == "" || !managedLibraryHarness(capture.Harness) {
 		return capture, controlError(400, "Choose an explicit supported harness and model.")
 	}
@@ -447,6 +482,11 @@ func (a *app) runnerGet(w http.ResponseWriter, r *http.Request) {
 		sqlHTTPError(w, err)
 		return
 	}
+	effects, err := a.runner.unsettledEffects(r.Context(), execution.ID, "")
+	if err != nil {
+		sqlHTTPError(w, err)
+		return
+	}
 	var native nativeSession
 	err = a.store.readSnapshot(r.Context(), func(tx *sql.Tx) error {
 		var err error
@@ -460,7 +500,8 @@ func (a *app) runnerGet(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{
 		"execution": execution, "inputs": inputs, "requests": requests,
 		"attention_only": attention, "owned_jobs_running": jobs,
-		"native_context": map[string]string{"id": native.ID},
+		"unsettled_effects": effects,
+		"native_context":    map[string]string{"id": native.ID},
 	})
 }
 

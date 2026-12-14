@@ -1,0 +1,357 @@
+{
+  "at": "2026-12-10T22:13:15.346481+00:00",
+  "run": {
+    "id": "dffb35433f6cd5c6e87c1d712a343663",
+    "state": "Preparing",
+    "revision": "9",
+    "updated_at": "2026-12-10T20:38:41.977517997Z",
+    "stage_id": "1fe2654b-72bc-4dc2-967d-ac1a69d8edad",
+    "cancel_requested": false,
+    "environment_preparation_version": 1
+  },
+  "run_keys": [
+    "final_handoff_version",
+    "environment",
+    "runtime_version",
+    "id",
+    "state",
+    "revision",
+    "blueprint_id",
+    "blueprint_name",
+    "blueprint_revision",
+    "entrypoint_id",
+    "entrypoint_name",
+    "stage_id",
+    "stage_name",
+    "created_at",
+    "updated_at",
+    "environment_preparation_version",
+    "environment_snapshot",
+    "automation_origin",
+    "ticket_context",
+    "factory_id",
+    "ticket_id",
+    "operation_id",
+    "call_id",
+    "turn_id",
+    "source_input_id",
+    "expected_ticket_revision",
+    "request",
+    "definition_bytes",
+    "entrypoint",
+    "stage",
+    "choices",
+    "outcomes",
+    "input_payloads",
+    "workspace",
+    "workspace_root",
+    "executor_revision",
+    "assignment_id",
+    "team_instance_id",
+    "role_markdown",
+    "correction_prompt",
+    "correction_count",
+    "correction_keys",
+    "sealed",
+    "cancel_requested"
+  ],
+  "automation": {
+    "workspace_ready": true,
+    "execution_admitted": false
+  },
+  "environment": {
+    "state": "bound"
+  },
+  "stages": [
+    {
+      "id": "e6246c31-b163-4d68-82ed-9604d6122119",
+      "visit_index": null,
+      "keys": [
+        "run_id",
+        "id",
+        "execution",
+        "assignment",
+        "preparations",
+        "work_request"
+      ],
+      "preparations": [
+        {
+          "id": "agent-capture-e0762aef2fc830bbae351ca348f5decc",
+          "has_result": true,
+          "request_bytes": 14278,
+          "receipt": {
+            "state": "recorded"
+          },
+          "receipt_keys": [
+            "operation_id",
+            "digest",
+            "state",
+            "result"
+          ],
+          "receipt_has_result": true
+        }
+      ],
+      "team": {},
+      "participants": []
+    },
+    {
+      "id": "1fe2654b-72bc-4dc2-967d-ac1a69d8edad",
+      "visit_index": 0,
+      "keys": [
+        "run_id",
+        "id",
+        "visit_index",
+        "execution",
+        "assignment",
+        "team",
+        "preparations"
+      ],
+      "preparations": [
+        {
+          "id": "team-capture-622cd01a6ac5fdf80a87d8490d6aa558",
+          "has_result": true,
+          "request_bytes": 18337,
+          "receipt": {
+            "state": "recorded"
+          },
+          "receipt_keys": [
+            "operation_id",
+            "digest",
+            "state",
+            "result"
+          ],
+          "receipt_has_result": true
+        },
+        {
+          "id": "team-capture-a5dfffd34008c969aeca05ecd6073102",
+          "has_result": true,
+          "request_bytes": 9716,
+          "receipt": {
+            "state": "recorded"
+          },
+          "receipt_keys": [
+            "operation_id",
+            "digest",
+            "state",
+            "result"
+          ],
+          "receipt_has_result": true
+        },
+        {
+          "id": "team-capture-b6f87bc86b849f9dfa31baaede30a110",
+          "has_result": true,
+          "request_bytes": 9717,
+          "receipt": {
+            "state": "recorded"
+          },
+          "receipt_keys": [
+            "operation_id",
+            "digest",
+            "state",
+            "result"
+          ],
+          "receipt_has_result": true
+        }
+      ],
+      "team": {
+        "id": "411e966139864fefe507194800dbc687",
+        "state": "Preparing"
+      },
+      "participants": [
+        {
+          "id": "622cd01a6ac5fdf80a87d8490d6aa558",
+          "state": "prepared",
+          "preparation_id": "team-capture-622cd01a6ac5fdf80a87d8490d6aa558",
+          "work_id": "",
+          "session_id": ""
+        },
+        {
+          "id": "a5dfffd34008c969aeca05ecd6073102",
+          "state": "prepared",
+          "preparation_id": "team-capture-a5dfffd34008c969aeca05ecd6073102",
+          "work_id": "",
+          "session_id": ""
+        },
+        {
+          "id": "b6f87bc86b849f9dfa31baaede30a110",
+          "state": "prepared",
+          "preparation_id": "team-capture-b6f87bc86b849f9dfa31baaede30a110",
+          "work_id": "",
+          "session_id": ""
+        }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "id": "411e966139864fefe507194800dbc687",
+      "state": "Working"
+    }
+  ],
+  "outgoing_states": [
+    [
+      "configuration",
+      7
+    ],
+    [
+      "creation",
+      2
+    ],
+    [
+      "delivered",
+      921
+    ],
+    [
+      "prepared",
+      16
+    ],
+    [
+      "result_oversize_rejected",
+      2
+    ]
+  ],
+  "runtime_counts": {
+    "data_native_sessions": [
+      [
+        "",
+        254
+      ]
+    ],
+    "data_sessions": [
+      [
+        "error",
+        17
+      ],
+      [
+        "idle",
+        248
+      ]
+    ],
+    "runner_jobs": {
+      "sample_limit": 1000,
+      "rows": 346,
+      "states": {
+        "completed": 300,
+        "failed": 39,
+        "interrupted": 4,
+        "cancelled": 3
+      }
+    },
+    "runner_calls": {
+      "sample_limit": 1000,
+      "rows": 1000,
+      "states": {
+        "replied": 534,
+        "mcp_replied": 466
+      }
+    },
+    "runner_executions": {
+      "sample_limit": 1000,
+      "rows": 73,
+      "states": {
+        "interrupted": 3,
+        "native_completed": 62,
+        "cancelled": 8
+      }
+    }
+  },
+  "services": "Id=klm.service\nActiveEnterTimestamp=Thu 2026-12-10 22:04:17 UTC\nMainPID=0\nExecMainStartTimestamp=Thu 2026-12-10 22:04:10 UTC\n\nId=werbert.service\nActiveEnterTimestamp=\nMainPID=0\nExecMainStartTimestamp=\n",
+  "detail": {
+    "at": "2026-12-10T22:13:36.762231+00:00",
+    "automation": {
+      "workspace_ready": true,
+      "execution_admitted": false
+    },
+    "team": {
+      "id": "411e966139864fefe507194800dbc687",
+      "state": "Working",
+      "revision": "2",
+      "error": "",
+      "permit": false,
+      "blueprint_run_id": "dffb35433f6cd5c6e87c1d712a343663",
+      "blueprint_stage_id": "1fe2654b-72bc-4dc2-967d-ac1a69d8edad"
+    },
+    "participants": [
+      {
+        "id": "622cd01a6ac5fdf80a87d8490d6aa558",
+        "role": "leader",
+        "state": "prepared",
+        "work_id": "",
+        "session_id": "",
+        "generation": "",
+        "revision": "0",
+        "error": "",
+        "recovery_blocked": "",
+        "processes_drained": false,
+        "owned_jobs_running": 0,
+        "attention_only": false
+      },
+      {
+        "id": "a5dfffd34008c969aeca05ecd6073102",
+        "role": "member",
+        "state": "prepared",
+        "work_id": "",
+        "session_id": "",
+        "generation": "",
+        "revision": "0",
+        "error": "",
+        "recovery_blocked": "",
+        "processes_drained": false,
+        "owned_jobs_running": 0,
+        "attention_only": false
+      },
+      {
+        "id": "b6f87bc86b849f9dfa31baaede30a110",
+        "role": "member",
+        "state": "prepared",
+        "work_id": "",
+        "session_id": "",
+        "generation": "",
+        "revision": "0",
+        "error": "",
+        "recovery_blocked": "",
+        "processes_drained": false,
+        "owned_jobs_running": 0,
+        "attention_only": false
+      }
+    ],
+    "rounds": [],
+    "calls_full_counts": [
+      [
+        "mcp_replied",
+        466
+      ],
+      [
+        "replied",
+        730
+      ]
+    ],
+    "team_ops_schema": [
+      "CREATE TABLE foreman_team_ops(id TEXT PRIMARY KEY,instance_id TEXT NOT NULL,participant_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,body BLOB NOT NULL,result BLOB)"
+    ]
+  },
+  "confirmation": {
+    "at": "2026-12-10T22:13:59.290758+00:00",
+    "team_ops": [],
+    "processes": [
+      {
+        "pid": "2150495",
+        "exe": "/opt/klm/bin/klm",
+        "sha256": "e17a5c34a5dde4fd905274f334d5f2a6ae5a244acf6409368568b15f8730236f"
+      },
+      {
+        "pid": "2150734",
+        "exe": "/opt/werbert/engine",
+        "sha256": "f2e371319043052b97cf51cbfd6a86f9e1f97c85c74500e5f5435166e9d86caa"
+      }
+    ],
+    "leader_work_receipt_exists": false,
+    "team_db_permit": [
+      [
+        0,
+        "Working"
+      ]
+    ]
+  },
+  "services_note": "Initial systemctl names were not authoritative for daemon health; /proc binaries confirmed separately."
+}

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func runnerRegressionApp(t *testing.T, kind string) (*app, runnerExecution) {
+func runnerRegressionApp(t *testing.T, kind string, harnesses ...string) (*app, runnerExecution) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	dir := t.TempDir()
@@ -30,12 +30,16 @@ func runnerRegressionApp(t *testing.T, kind string) (*app, runnerExecution) {
 		ID: newID(), IntegrationID: newID(), ProjectID: project.ID, Key: newID(),
 		Kind: kind, SessionID: newID(), Generation: "1", TurnID: "original-turn", State: "idle",
 	}
-	execution.Applied = runnerCapture{Harness: "codex", Model: "explicit-model", Instructions: "Original capture"}
+	harness := "codex"
+	if len(harnesses) > 0 {
+		harness = harnesses[0]
+	}
+	execution.Applied = runnerCapture{Harness: harness, Model: "explicit-model", Instructions: "Original capture"}
 	execution.Desired = execution.Applied
 	meta := Session{
 		ID: execution.SessionID, Origin: runnerOrigin, IntegrationID: execution.IntegrationID,
 		RunnerID: execution.ID, Role: "runner_" + kind, ProjectID: project.ID,
-		Harness: "codex", Model: "explicit-model", YOLO: true, Status: "idle", CreatedAt: now(), UpdatedAt: now(),
+		Harness: harness, Model: "explicit-model", YOLO: true, Status: "idle", CreatedAt: now(), UpdatedAt: now(),
 	}
 	_, err = store.sessionTransaction(ctx, func(st *sqliteSessionTx) error {
 		if err := st.putRoot("projects", project.ID, project); err != nil {

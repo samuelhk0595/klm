@@ -60,6 +60,9 @@ func (p *adapter) requestPermission(req Permission, scope map[string]any, reply 
 	if req.SourceID == "" || req.Kind == "" || reply == nil {
 		return errors.New("Harness permission request is incomplete.")
 	}
+	if p.sessionAnalysis() && !req.mcpTool && req.Kind != "mcp" {
+		return reply(false)
+	}
 	key := ""
 	if scope != nil {
 		encoded, err := json.Marshal(scope)

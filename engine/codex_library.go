@@ -14,6 +14,8 @@ import (
 var codexLibraryVersions sync.Map
 
 func validateCodexLibraryBinary(b binary) error {
+	recipe, _ := harnessRecipeFor("codex")
+	unsupported := fmt.Errorf("This Codex installation is not supported by the managed Library adapter; install target is %s.", recipe.Version)
 	release, err := b.use()
 	if err != nil {
 		return err
@@ -31,18 +33,18 @@ func validateCodexLibraryBinary(b binary) error {
 		if result.(bool) {
 			return nil
 		}
-		return errors.New("Managed Codex Library execution requires the validated Codex 0.153.4 installation.")
+		return unsupported
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	output, err := probeOutput(ctx, b.node, b.path, append(append([]string{}, b.args...), "--version")...)
-	recipe, _ := harnessRecipeFor("codex")
-	valid := err == nil && strings.TrimSpace(output) == "codex-cli "+recipe.Version
+	version, prefixed := strings.CutPrefix(strings.TrimSpace(output), "codex-cli ")
+	valid := err == nil && prefixed && managedHarnessVersion("codex", version)
 	if err == nil {
 		codexLibraryVersions.Store(key, valid)
 	}
 	if !valid {
-		return errors.New("Managed Codex Library execution requires the validated Codex 0.153.4 installation.")
+		return unsupported
 	}
 	return nil
 }
@@ -54,7 +56,7 @@ func codexLibraryControls() map[string]any {
 	return map[string]any{
 		"skills":   map[string]any{"include_instructions": false, "bundled": map[string]any{"enabled": false}},
 		"agents":   map[string]any{"enabled": false},
-		"features": map[string]any{"skip_host_skill_discovery": true, "skill_search": false, "plugins": false, "remote_plugin": false, "apps": false, "connectors": false, "skill_mcp_dependency_install": false, "hooks": false, "codex_hooks": false, "plugin_hooks": false, "multi_agent": false, "multi_agent_v2": false},
+		"features": map[string]any{"skip_host_skill_discovery": true, "skill_search": false, "plugins": false, "remote_plugin": false, "apps": false, "connectors": false, "skill_mcp_dependency_install": false, "hooks": false, "codex_hooks": false, "plugin_hooks": false, "multi_agent": false, "multi_agent_v2": false, "goals": false},
 	}
 }
 
@@ -97,11 +99,14 @@ func (p *adapter) codexLibraryConfig(effective map[string]any) (map[string]any, 
 	projected["klm_linked"] = map[string]any{"url": p.bridge.url, "http_headers": map[string]string{"Authorization": "Bearer " + p.bridge.token}, "enabled": true, "startup_timeout_sec": 15, "tool_timeout_sec": int64(linkedToolClientTimeout / time.Second)}
 	projected["klm_library"] = map[string]any{"url": p.bridge.libraryURL, "http_headers": map[string]string{"Authorization": "Bearer " + p.bridge.libraryToken}, "enabled": true, "startup_timeout_sec": 15, "tool_timeout_sec": 330}
 	config := codexLibraryControls()
-	if p.turn != nil && p.turn.runner != nil {
+	if p.runnerContext() != nil {
 		features := object(config["features"])
 		features["shell_tool"], features["unified_exec"] = false, false
 		features["default_mode_request_user_input"] = true
 		config["tools"] = map[string]any{"experimental_request_user_input": map[string]any{"enabled": true}}
+	}
+	if p.sessionAnalysis() {
+		applyCodexAnalysisControls(config)
 	}
 	config["mcp_servers"] = projected
 	return config, nil

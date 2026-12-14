@@ -121,35 +121,36 @@ func (f DelegationFinality) Confirmed() bool {
 // Frozen configuration reuses A's authoritative types. This is an execution
 // capture, not a second saved-agent registry/binding or a source of role tools.
 type DelegationInvocationRecord struct {
-	Version           int                       `json:"version"`
-	ID                string                    `json:"id"`
-	BatchID           string                    `json:"batchId"`
-	Key               string                    `json:"key"`
-	Ordinal           int                       `json:"ordinal"`
-	ChildSessionID    string                    `json:"childSessionId"`
-	ParentSessionID   string                    `json:"parentSessionId"`
-	ParentTurnID      string                    `json:"parentTurnId"`
-	Graph             *DelegationGraphScope     `json:"graph,omitempty"`
-	State             DelegationInvocationState `json:"state"`
-	Outcome           DelegationOutcome         `json:"outcome,omitempty"`
-	TaskOutcome       string                    `json:"taskOutcome,omitempty"`
-	Capture           AgentExecutionCapture     `json:"capture"`
-	BindingRevision   string                    `json:"bindingRevision,omitempty"`
-	ExecutionCWD      string                    `json:"executionCwd"`
-	Task              string                    `json:"task"`
-	Result            string                    `json:"result,omitempty"`
-	ResultDigest      string                    `json:"resultDigest,omitempty"`
-	Error             string                    `json:"error,omitempty"`
-	DispatchAttempted bool                      `json:"dispatchAttempted,omitempty"`
-	NativeAccepted    bool                      `json:"nativeAccepted,omitempty"`
-	NativeSessionID   string                    `json:"nativeSessionId,omitempty"`
-	NativeTurnID      string                    `json:"nativeTurnId,omitempty"`
-	Finality          DelegationFinality        `json:"finality"`
-	CreatedAt         string                    `json:"createdAt"`
-	EventStart        int64                     `json:"eventStart"`
-	EventEnd          int64                     `json:"eventEnd,omitempty"`
-	StartedAt         string                    `json:"startedAt,omitempty"`
-	EndedAt           string                    `json:"endedAt,omitempty"`
+	AnalysisExecutionID string                    `json:"analysis_execution_id,omitempty"`
+	Version             int                       `json:"version"`
+	ID                  string                    `json:"id"`
+	BatchID             string                    `json:"batchId"`
+	Key                 string                    `json:"key"`
+	Ordinal             int                       `json:"ordinal"`
+	ChildSessionID      string                    `json:"childSessionId"`
+	ParentSessionID     string                    `json:"parentSessionId"`
+	ParentTurnID        string                    `json:"parentTurnId"`
+	Graph               *DelegationGraphScope     `json:"graph,omitempty"`
+	State               DelegationInvocationState `json:"state"`
+	Outcome             DelegationOutcome         `json:"outcome,omitempty"`
+	TaskOutcome         string                    `json:"taskOutcome,omitempty"`
+	Capture             AgentExecutionCapture     `json:"capture"`
+	BindingRevision     string                    `json:"bindingRevision,omitempty"`
+	ExecutionCWD        string                    `json:"executionCwd"`
+	Task                string                    `json:"task"`
+	Result              string                    `json:"result,omitempty"`
+	ResultDigest        string                    `json:"resultDigest,omitempty"`
+	Error               string                    `json:"error,omitempty"`
+	DispatchAttempted   bool                      `json:"dispatchAttempted,omitempty"`
+	NativeAccepted      bool                      `json:"nativeAccepted,omitempty"`
+	NativeSessionID     string                    `json:"nativeSessionId,omitempty"`
+	NativeTurnID        string                    `json:"nativeTurnId,omitempty"`
+	Finality            DelegationFinality        `json:"finality"`
+	CreatedAt           string                    `json:"createdAt"`
+	EventStart          int64                     `json:"eventStart"`
+	EventEnd            int64                     `json:"eventEnd,omitempty"`
+	StartedAt           string                    `json:"startedAt,omitempty"`
+	EndedAt             string                    `json:"endedAt,omitempty"`
 }
 
 // Hidden Session/native history remains authoritative. The optional saved-agent

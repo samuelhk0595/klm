@@ -59,7 +59,7 @@ func (v sqliteValidation) validateManagedDelegationChild(id string) error {
 			return errors.New("Ordinary delegation parent cannot own a graph execution.")
 		}
 		allowed := parent.ExecutionCWD
-		if parent.Role != sessionRoleGeneralAgent {
+		if parent.Role != sessionRoleGeneralAgent && parent.Role != runnerAnalysisRole {
 			var project Project
 			if err := v.get("projects", parent.ProjectID, &project); err != nil {
 				return err

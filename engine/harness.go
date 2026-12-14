@@ -355,6 +355,11 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 			payload.Text = "Library warning: " + diagnostic + "\n\n" + payload.Text
 		}
 	}
+	if err == nil && p.sessionAnalysis() {
+		guidance, promptErr := loadInternalPrompt("runner-session-analysis.md")
+		err = promptErr
+		payload.Text = guidance + "\n\n" + payload.Text
+	}
 	if err == nil {
 		if specialist == nil && !p.graphNode() {
 			if catalog, catalogErr := a.catalog(t.ctx, s, cwd, false); catalogErr == nil {
@@ -396,7 +401,7 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 			}
 		}
 		var bridge *linkedBridge
-		if err == nil && t.runner == nil {
+		if err == nil && (t.runner == nil || p.sessionAnalysis()) {
 			err = p.initializeDelegation(native)
 		}
 		if err == nil && t.runner == nil {
@@ -413,7 +418,9 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 		} else {
 			p.bridge = bridge
 			if p.delegation != nil {
-				payload.Text = delegationParentGuidance + "\n\n" + payload.Text
+				if !p.sessionAnalysis() {
+					payload.Text = delegationParentGuidance + "\n\n" + payload.Text
+				}
 			}
 			switch s.Harness {
 			case "opencode":
@@ -438,6 +445,9 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 	}
 	if p.delegation != nil {
 		joinErr := p.delegation.close()
+		if joinErr != nil && p.sessionAnalysis() {
+			p.processDrainFailed = true
+		}
 		if joinErr != nil && p.graphNode() {
 			joinErr = &graphUnconfirmedError{cause: joinErr}
 		}
