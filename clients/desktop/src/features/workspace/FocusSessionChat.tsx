@@ -1,8 +1,8 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '../../design-system/Button';
 import { getConversationGraph, type ConversationGraphState, type EngineEvent, type EventPage, type Session, type SessionResponse } from '../../engine';
-import { ConversationHistory } from '../chat/ConversationHistory';
+import { ConversationHistory, type ConversationHistoryHandle } from '../chat/ConversationHistory';
 import { GraphPicker } from '../chat/GraphPicker';
 import { type ComposerDraft, type SendMode } from '../chat/MessageComposer';
 import { AgentMessageComposer as MessageComposer } from '../agents/AgentMessageComposer';
@@ -25,13 +25,14 @@ export function FocusSessionChat({ session, projectName, subagents, draft, pendi
   session: Session; projectName: string; subagents: Session[]; draft: ComposerDraft; pending: boolean; disconnected: boolean; error?: string;
   submissions: LocalSubmission[]; onRestoreSubmission: (item: LocalSubmission) => void; onRetrySubmission: (item: LocalSubmission) => void;
   onSnapshot: (snapshot: SessionResponse) => void; onHistory: (page: EventPage) => void; onEventChange: (id: string, event: EngineEvent) => void;
-  onDraftChange: (draft: ComposerDraft) => void; onTranscription: (text: string) => void; onSend: (draft: ComposerDraft, mode?: SendMode) => boolean; onStop: () => void;
+  onDraftChange: (draft: ComposerDraft) => void; onTranscription: (text: string) => void; onSend: (draft: ComposerDraft, mode?: SendMode) => string | false; onStop: () => void;
   onInterrupt: (sessionId: string) => void;
   onModel: (model: string, effort: string) => Promise<boolean>; onGraph: (graph: ConversationGraphState) => void;
   onSelectGraph: (id: string) => void; selectingGraph: boolean; selectedGraphId: string; onOpenSubagent: (id: string) => void;
   generalControls?: ReactNode; harnessUnavailable?: boolean;
   activeSubagentId: string; onBackToSession: () => void; onOpenSession: (session: Session) => void;
 }) {
+  const history = useRef<ConversationHistoryHandle>(null);
   const general = session.role === 'general_agent';
   const title = general ? 'KLM Agent' : session.title;
   const { catalog, error: catalogError, loading, reload } = useAuthoringCatalog(general ? '' : session.projectId);
@@ -64,7 +65,7 @@ export function FocusSessionChat({ session, projectName, subagents, draft, pendi
   const graphControl = general ? undefined : <GraphPicker graphs={catalog?.graphs.map(graphListEntry) ?? []} value={selectedGraphId} selectedName={catalog?.graphs.find(graph => graph.id === selectedGraphId)?.definition.name ?? (graphRun?.graphId === selectedGraphId ? graphRun.snapshot.definition.name : undefined)} running={!!graphRun?.active && graphRun.graphId === selectedGraphId} disabled={selectingGraph || !session.graph} loading={loading} error={catalogError || catalog?.errors.join(' ')} onReload={() => void reload().catch(() => {})} onChange={onSelectGraph} />;
   return <SessionNavigationProvider onOpenSession={onOpenSession}>
     <div className="focus-session-chat" hidden={!!activeSubagentId}>
-    <ConversationHistory session={session} subagents={subagents} working={running || submissions.some(item => item.status === 'sending')} label={`${title}${IS_MOBILE_HOST ? '' : ' floating'} conversation`} onSnapshot={onSnapshot} onHistory={onHistory} onEventChange={onEventChange} onOpenSubagent={onOpenSubagent} empty={<div className="empty-chat"><h2>What would you like to work on?</h2></div>} />
+    <ConversationHistory ref={history} session={session} subagents={subagents} working={running || submissions.some(item => item.status === 'sending')} label={`${title}${IS_MOBILE_HOST ? '' : ' floating'} conversation`} onSnapshot={onSnapshot} onHistory={onHistory} onEventChange={onEventChange} onOpenSubagent={onOpenSubagent} empty={<div className="empty-chat"><h2>What would you like to work on?</h2></div>} />
     {error && <div className="storage-error" role="alert">{error}</div>}
     <div className="composer-area">
       {(!!session.permissions?.length || !!session.questions?.length || graphRequests.length > 0) && <div className="permission-queue">
@@ -85,7 +86,11 @@ export function FocusSessionChat({ session, projectName, subagents, draft, pendi
       <MessageQueue session={session} disabled={pending} onSnapshot={onSnapshot} onInterrupt={onInterrupt} />
       {general && generalControls}
       {harnessUnavailable && <p role="status" className="form-error">The selected harness is not installed.</p>}
-      <MessageComposer session={session} onSnapshot={onSnapshot} projectId={general ? undefined : session.projectId} placeholder={`Message ${title}`} draft={draft} onDraftChange={onDraftChange} onSend={onSend} onStop={onStop} running={running} disabled={pending || harnessUnavailable}
+      <MessageComposer session={session} onSnapshot={onSnapshot} projectId={general ? undefined : session.projectId} placeholder={`Message ${title}`} draft={draft} onDraftChange={onDraftChange} onSend={(draft, mode) => {
+        const id = onSend(draft, mode);
+        if (id) history.current?.revealMessage(id);
+        return !!id;
+      }} onStop={onStop} running={running} disabled={pending || harnessUnavailable}
         onTranscription={onTranscription}
         graphControl={IS_MOBILE_HOST ? undefined : graphControl}
         modelControl={<ModelPicker key={`${session.id}/${session.harness}`} session={session} disabled={pending || running} optionsDisabled={pending || disconnected} onSave={onModel} onSnapshot={onSnapshot} graphControl={IS_MOBILE_HOST ? graphControl : undefined} />} />
