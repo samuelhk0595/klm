@@ -1,3 +1,8 @@
+---
+reviewed: false
+last_revision: "2026-12-10T03:43:13Z"
+---
+
 # External runner protocol 1
 
 Read when implementing an authenticated local application integration. The
@@ -46,12 +51,13 @@ key independently prevent another execution when operation IDs change.
 | `POST /captures/validate` | Validate `{project_id,capture}` without admitting a conversation or model turn. |
 | `POST /captures` | Retain an immutable participant preparation using its original operation receipt; no session or inference. See prepared work below. |
 | `POST /conversations`; `POST /work` | Durable coordinator creation without inference, or asynchronous saved-Agent work admission. Return an immutable operation receipt with `result` containing the admitted execution. |
-| `GET /conversations/{id}`; `GET /work/{id}` | Execution/capture, recent input ledger, exact request records, `attention_only` and `owned_jobs_running`. |
+| `GET /conversations/{id}`; `GET /work/{id}` | Execution/capture, recent input ledger, exact request records, `attention_only`, `owned_jobs_running` and `unsettled_effects`. |
 | `PATCH /conversations/{id}/configuration` | `{operation_id,expected_revision,capture}`; save desired capture, then apply a new generation only after drainage. Worker captures cannot be edited. |
 | `POST /conversations/{id}/inputs`; `POST /work/{id}/inputs` | Attributed input `{operation_id,source_kind,source_id,mode,text,mentions?}`. Worker continuation is application input, not an interactive worker composer. |
 | `GET /conversations/{id}/inputs?source_kind=…&source_id=…`; `GET /work/{id}/inputs?source_kind=…&source_id=…` | Exact durable source inclusion lookup, independent of recent-window size. |
 | `DELETE /conversations/{id}/inputs/{inputId}` | Remove only an unclaimed queued human input. |
 | `POST /conversations/{id}/stop`; `POST /work/{id}/cancel` | Exact observed turn or work cancellation. Receipt means requested; ordered execution events supply cessation or uncertainty. |
+| `POST /work/{id}/resume` | Integration-owned, operation-receipted recovery of interrupted opted-in work, fenced to its exact revision/turn/session/generation. See interrupted-work admission below. |
 | `POST /groups/{instanceKey}/cancel` | `{operation_id,project_id}`; durably seal this integration/project instance before asynchronously draining admitted owners. Standard immutable operation receipt. |
 | `GET /groups/{instanceKey}?project_id=...` | Current `{instance_key,project_id,cancel_requested,executions:[execution...]}`; includes all retained participant workers, not just workers known to the application before a lost response. |
 | `POST /tool-calls/{callId}/admit` | Reserve an application effect before its transaction. Stop seals new admissions and waits for admitted effects. |
@@ -94,7 +100,8 @@ cold recovery without a capture is blocked. See [Project Git identities](README.
 The positive `extensions` capability flags are
 `immutable_participant_preparation`, `initial_cwd_workspace`,
 `worker_input_lookup`, `resume_drained`, `instance_cancellation_fence` and
-`cold_process_reconciliation`. `linked_worktree_binding` is explicitly `false`.
+`cold_process_reconciliation`, plus `interrupted_work_resume` for explicit fenced
+recovery. `linked_worktree_binding` is explicitly `false`.
 Applications using relaxed directory semantics must require
 `initial_cwd_workspace:true` alongside the other extensions they need; an older
 runner requiring linked worktrees needs a coordinated upgrade. These flags
@@ -226,14 +233,17 @@ A reconciled interrupted shell job retains its original command, output bytes,
 digest and workspace. Its state becomes `interrupted`, with an unknown exit
 outcome and no manufactured exit code. It is physically settled, not classified as
 successful. Recovery facts include the original job/result and unknown-inclusion
-records so the captured role can inspect artifacts and continue unresolved work.
+records. An unknown exit/effect outcome remains `owned_job_outcome_unknown`, even
+after physical drainage; physical settlement alone does not authorize recovery.
 
 Application effects already admitted must settle through their original reply.
-The two-second reconciliation loop automatically continues after that durable
-reply arrives; recovery facts include the actual retained reply and explicitly do
-not assert old native callback consumption. Unadmitted lost callbacks become
-`callback_lost`, retaining their original identity/arguments rather than executing
-the application effect. MCP effects additionally retain engine-owned
+Durable late replies and job completions signal targeted reevaluation after their
+transactions. The existing two-second repair scan covers missed/coalesced wakes.
+Both paths recheck current evidence and the same admission gates; a late reply
+does not override an active job or another blocker. Recovery facts include the
+actual retained reply and explicitly do not assert old native callback consumption.
+Unadmitted calls retain their original identity, state and arguments as lost-callback
+reference evidence; recovery never executes their application effect. MCP effects additionally retain engine-owned
 `mcp_pending`/`mcp_replied`/`mcp_not_sent`/`mcp_unknown` records in the existing call
 ledger. A lost arbitrary tool-call result is a specific `mcp_result_unknown`
 blocker; resource discovery/read queries are distinguished from effectful calls.
@@ -244,6 +254,11 @@ references without replaying protected permission/elicitation answers. If the
 harness establishes an actual new callback, it gets a fresh runner request ID even
 when the native request ID is reused; its real offered schema and current callback
 still require an explicit human reply. No old answer is rebound automatically.
+Unanswered questions, permissions and elicitations block recovery, including
+historical `unavailable`/`callback_lost` records without an answer. A retained
+answer with an uncertain callback remains evidence only: recovery does not change
+its request state to delivered. A genuinely re-established native callback in the
+recovery turn receives a fresh request identity and needs its own human reply.
 
 Specific `recovery_blocked` codes include `native_process_domain_missing`,
 `native_process_domain_unconfirmed`, `owned_job_domain_missing`,
@@ -251,8 +266,91 @@ Specific `recovery_blocked` codes include `native_process_domain_missing`,
 `original_native_context_missing`, `workspace_unavailable`, `mcp_result_unknown`
 and `recovery_context_exceeds_input_limit`. Typed native network timeouts receive
 bounded-backoff automatic retries; other native failures retain their concrete
-diagnostic rather than silently replacing the context. No generic manual Resume
-gate is added. Cancelled executions never enter this continuation path.
+diagnostic rather than silently replacing the context. Cancelled executions never
+enter this continuation path. Legacy generic interruptions become eligible only
+from authoritative admission/timeout or late-reply ledger evidence, never by
+matching an error string or sweeping unrelated native failures into retries.
+
+### Interrupted-work admission
+
+Require `extensions.interrupted_work_resume:true` before using the endpoint.
+`POST /api/runner/work/{id}/resume` uses normal paired-client authentication and
+integration ownership. All fields are required, bounded operation identity and
+exact nonempty decimal-string revision/generation plus turn/session IDs:
+
+```json
+{
+  "operation_id": "original-run/recovery-1/work-1",
+  "expected_revision": "412",
+  "expected_turn_id": "observed-interrupted-turn",
+  "expected_session_id": "original-session",
+  "expected_generation": "1"
+}
+```
+
+The response is HTTP 202 with the existing immutable `runnerOperation` wrapper.
+Its `result` contains `status` (`accepted`, `pending`, `blocked`), `work_id`,
+`state`, `revision`, stable `reason`, safe `message`, and `execution` using the
+existing execution DTO. An optional sibling `current` has the same result shape
+and is a separate observation; it never rewrites the original receipt.
+
+- **accepted** / `continuation_queued`: one reference-evidence continuation is
+  durably queued for the original execution, session, generation, native context,
+  capture and directory. It proves neither provider resumption nor objective success.
+- **pending**: known in-flight application calls/jobs/native ownership must settle.
+  `continuation_already_queued` means the existing retained input can be scheduled
+  again after its launch prerequisite is restored; no second input or attempt was
+  admitted.
+- **blocked**: missing/unverified original context, unavailable directory, missing
+  Git capture, unanswered human decisions, unknown job/MCP outcomes, cancellation,
+  sealed group, incompatible capture or another concrete prerequisite.
+
+An exact operation/body replay resolves before current state/revision checks and
+returns its original result, even after execution advances. The target ID and all
+request fields participate in the immutable digest. Changed operation bodies,
+stale fences and non-interrupted/non-worker states return normal 409 runner errors;
+missing fences return 400. Integration isolation uses the existing 403/404 errors.
+Pending/blocked receipts stay pending/blocked: refresh work and use a **new**
+operation for explicit reevaluation. Original receipts remain available through
+`GET /operations/{operationId}`. No receipt grants additional user authorization.
+
+Automatic and explicit admission share transactionally current settlement,
+cancellation and group checks. Revision, turn, session, generation and active owner
+are rechecked after native-context inspection; a stale preflight cannot overwrite
+a newer execution. The existing unique `recovery/<interrupted turn ID>` input
+identity prevents competing operations and automatic repair from creating two
+continuations. Scheduling additionally pins native identity/reference and directory
+to that admission; changing them cannot fall back to a new native context.
+
+Native presence alone is insufficient. The engine reads native identity through
+`sqliteSessionTx.native`, not ad-hoc JSON/table assumptions. Pi requires the exact
+persisted JSONL header ID and absolute CWD; OpenCode reads the exact session row
+and directory from its native database in read-only mode; Codex uses a bounded
+read-only app-server `thread/read` with the captured thread ID and CWD. That probe
+does not call `thread/start`, `thread/resume` or send a model input. Unavailable or
+incompatible provider storage is conservatively blocked as
+`original_native_context_missing`/`original_native_context_unverified` or
+`original_context_identity_changed`. Probe drainage must also be confirmed.
+The native adapters retain their existing exact-ID resume checks; a subsequent
+provider refusal becomes a visible interruption with `provider_resume_failed`
+attempt evidence, not replacement-session creation or an unbounded automatic retry.
+
+Executions expose additive `interruption` diagnostics: original `cause`, safe
+`summary`, `turn_id`, `occurred_at`, latest `observed_at`, current `status`, bounded
+`blockers`, `next_action`, `latest_attempt`, and `settlement` counts/booleans.
+Settlement distinguishes admitted/replied application calls, running/unknown jobs,
+unknown MCP effects, unanswered human requests, retained answers, drainage and
+context verification. `original_callback_consumption_confirmed` remains false.
+The historical cause stays after blockers clear; later turn interruptions have
+their own identity, with prior observations retained in execution events. These
+diagnostics contain codes and counts, not raw arguments, results, native error
+strings, credential paths or protected answers. Existing `error` remains compatible
+and native history remains the source for detailed error evidence.
+
+The recovery policy remains opt-in. This endpoint does not reopen cancelled work,
+retry failed business objectives, recapture configuration, recreate a workspace,
+execute a graph, replay an automation or resolve human decisions. Provider-native
+continuation and business progression still require separate runtime validation.
 
 Recorded cold provider proof under the former linked-worktree contract is
 Windows/Codex 0.153.4: abrupt death of the owned
@@ -278,6 +376,18 @@ inclusion. Mention snapshots use the existing contained, bounded preparation.
 The same source kind/ID and body submitted under a new operation ID returns a
 receipt for the canonical durable input, without redelivery or reopening completed
 work. Original operation receipts remain immutable.
+
+Pi/Codex native user-content inclusion reads both inline and streaming content,
+including messages above 64 KiB. Marker matching uses bounded buffers with overlap;
+only claimed inputs belonging to the exact execution and callback turn can become
+included. Source read errors produce no partial inclusion writes. Repeated native
+callbacks remain idempotent. Deployment does not scan native history, replay old
+callbacks or convert historical unknown inputs into included records.
+
+The December 10 Codemob forward check observed an 86,338-byte Pi native user message,
+an exact matching `input_included` event and a successful read-only application call.
+That establishes this large-content Pi path, not historical input repair, Codex
+provider acceptance or an application-level report publication.
 
 Coordinators with `configuration_gate=true` emit `capture_request` before a new
 complete turn. This is a fixed lifecycle request, not a model tool. The owning

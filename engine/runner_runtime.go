@@ -31,13 +31,14 @@ type runnerService struct {
 	preparedContext    map[string]string
 	cancelling         map[string]bool // app.mu; one existing-owner drainage attempt per execution.
 	maintenanceStarted bool
+	recoveryWake       chan string
 }
 
 func (a *app) initializeRunner(ctx context.Context) error {
 	if err := a.store.write(ctx, func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, runnerSchema); return err }); err != nil {
 		return err
 	}
-	a.runner = &runnerService{app: a, changed: make(chan struct{}, 1), jobs: map[string]*runnerLiveJob{}, callWake: map[string]chan struct{}{}, prepared: map[string]string{}, preparedContext: map[string]string{}}
+	a.runner = &runnerService{app: a, changed: make(chan struct{}, 1), jobs: map[string]*runnerLiveJob{}, callWake: map[string]chan struct{}{}, prepared: map[string]string{}, preparedContext: map[string]string{}, recoveryWake: make(chan string, 64)}
 	context.AfterFunc(a.ctx, func() {
 		a.runner.mu.Lock()
 		jobs := []*runnerLiveJob{}
@@ -109,6 +110,10 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 		return a.writeSQLLocked(a.ctx, func(st *sqliteSessionTx) error {
 			execution.State, execution.Error = "interrupted", err.Error()
 			execution.RecoveryBlocked = "workspace_unavailable"
+			if execution.RecoveryBoundary != nil {
+				runnerObserveInterruption(&execution, execution.RecoveryBlocked)
+				runnerAddRecoveryBlock(&execution, execution.RecoveryBlocked)
+			}
 			return st.putRunnerExecution(execution)
 		})
 	}
@@ -116,6 +121,9 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 		return s.captureNextTurnLocked(execution)
 	}
 	if revision(runnerCaptureJSON(execution.Desired)) != revision(runnerCaptureJSON(execution.Applied)) {
+		if execution.RecoveryBoundary != nil {
+			return controlError(409, "Recovery cannot replace the original captured configuration.")
+		}
 		s.applyDesiredLocked(execution)
 		return nil
 	}
@@ -128,10 +136,21 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 	var native nativeSession
 	var payload submission
 	var cwd string
+	b, available := a.binaries[execution.Applied.Harness]
+	if !available {
+		return controlError(409, "Captured harness is unavailable.")
+	}
 	turnID := newID()
 	err = a.writeSQLLocked(a.ctx, func(st *sqliteSessionTx) error {
 		if err := st.runnerGroupOpen(execution.IntegrationID, execution.ProjectID, execution.InstanceKey); err != nil {
 			return err
+		}
+		current, err := st.runnerExecution(executionID)
+		if err != nil {
+			return err
+		}
+		if current.Revision != execution.Revision || current.CancelRequested {
+			return controlError(409, "Execution changed before its complete-turn claim.")
 		}
 		inputs := []runnerInput{}
 		// Reserve a slot for the first actionable input, even behind a long
@@ -169,11 +188,6 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 		if !actionable {
 			return nil
 		}
-		execution.TurnID, execution.State = turnID, "running"
-		execution.ProcessesDrained = false
-		execution.ProcessDomains = []runnerProcessDomain{}
-		execution.RecoveryBlocked = ""
-		execution.NativeWaiting = false
 		meta, err = st.sessionMeta(execution.SessionID)
 		if err != nil {
 			return err
@@ -186,6 +200,30 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 		if err != nil {
 			return err
 		}
+		if boundary := execution.RecoveryBoundary; boundary != nil {
+			identityChanged := boundary.SessionID != execution.SessionID || boundary.Generation != execution.Generation
+			referenceChanged := boundary.NativeID != native.ID || boundary.ReferenceDigest != runnerNativeReference(native)
+			directoryChanged := boundary.DirectoryDigest != revision([]byte(cwd))
+			if identityChanged || referenceChanged || directoryChanged {
+				execution.State = "interrupted"
+				execution.RecoveryBlocked = "original_context_identity_changed"
+				execution.Error = runnerRecoveryMessage(execution.RecoveryBlocked)
+				runnerAddRecoveryBlock(&execution, execution.RecoveryBlocked)
+				return st.putRunnerExecution(execution)
+			}
+			if meta.Harness == "pi" && runnerPiRecoveryReference(native, cwd) != "" {
+				execution.State = "interrupted"
+				execution.RecoveryBlocked = "original_native_context_missing"
+				execution.Error = runnerRecoveryMessage(execution.RecoveryBlocked)
+				runnerAddRecoveryBlock(&execution, execution.RecoveryBlocked)
+				return st.putRunnerExecution(execution)
+			}
+		}
+		execution.TurnID, execution.State = turnID, "running"
+		execution.ProcessesDrained = false
+		execution.ProcessDomains = []runnerProcessDomain{}
+		execution.RecoveryBlocked = ""
+		execution.NativeWaiting = false
 		payload.Text = execution.Applied.Instructions + "\n\n"
 		if native.ID == "" && len(execution.RecentConversation) > 0 {
 			recent, err := json.Marshal(execution.RecentConversation)
@@ -241,10 +279,6 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 	})
 	if err != nil || payload.Text == "" {
 		return err
-	}
-	b, ok := a.binaries[meta.Harness]
-	if !ok {
-		return controlError(409, "Captured harness is unavailable.")
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	delete(s.prepared, executionID)
@@ -306,12 +340,25 @@ func (s *runnerService) finishedLocked(p *adapter, failure error) {
 		if jobs > 0 {
 			execution.State = "waiting_jobs"
 		}
+		if execution.RecoveryPolicy == "resume_drained" && jobs > 0 {
+			var unknownJob bool
+			if err := st.tx.QueryRowContext(st.ctx, `SELECT EXISTS(SELECT 1 FROM runner_jobs WHERE execution_id=? AND state='unknown')`, execution.ID).Scan(&unknownJob); err != nil {
+				return err
+			}
+			if unknownJob {
+				execution.State = "interrupted"
+				execution.RecoveryBlocked = "owned_job_outcome_unknown"
+			}
+		}
 		var unanswered int
 		if err := st.tx.QueryRowContext(st.ctx, `SELECT count(*) FROM runner_requests WHERE execution_id=? AND state='pending'`, execution.ID).Scan(&unanswered); err != nil {
 			return err
 		}
 		if unanswered > 0 {
 			execution.State = "interrupted"
+			if execution.RecoveryBlocked == "" {
+				execution.RecoveryBlocked = "human_decision_required"
+			}
 			execution.Error = "Native context ended with unanswered requests; original callbacks are unavailable."
 		}
 		var effects int
@@ -320,11 +367,23 @@ func (s *runnerService) finishedLocked(p *adapter, failure error) {
 		}
 		if effects > 0 {
 			execution.State = "interrupted"
+			if execution.RecoveryBlocked == "" {
+				execution.RecoveryBlocked = "application_call_unsettled"
+			}
 			execution.Error = "Application effects have not confirmed settlement."
 		}
 		if failure != nil || p.failed || !p.completed {
 			execution.State = "interrupted"
-			if failure != nil {
+			var replyTimeout bool
+			if err := st.tx.QueryRowContext(st.ctx, `SELECT EXISTS(SELECT 1 FROM runner_calls WHERE execution_id=? AND turn_id=? AND json_extract(body,'$.reply_timed_out')=1)`, execution.ID, execution.TurnID).Scan(&replyTimeout); err != nil {
+				return err
+			}
+			if replyTimeout && execution.RecoveryBlocked == "" {
+				execution.RecoveryBlocked = "application_reply_timeout"
+			}
+			if effects > 0 || unanswered > 0 {
+				// Keep the settlement explanation alongside the native error events.
+			} else if failure != nil {
 				execution.Error = failure.Error()
 			} else if p.runnerFailureText != "" {
 				execution.Error = p.runnerFailureText
@@ -348,6 +407,36 @@ func (s *runnerService) finishedLocked(p *adapter, failure error) {
 				execution.State = "interrupted"
 			}
 		}
+		// A successful native completion does not settle an unknown MCP effect or
+		// establish process cessation for an opted-in original-context owner.
+		unsafeSettlement := execution.RecoveryBlocked == "mcp_result_unknown" || !execution.ProcessesDrained
+		if execution.RecoveryPolicy == "resume_drained" && unsafeSettlement && !stopping {
+			execution.State = "interrupted"
+			if execution.Error == "" {
+				execution.Error = runnerRecoveryMessage(execution.RecoveryBlocked)
+			}
+		}
+		if execution.State == "interrupted" {
+			providerFailure := failure != nil || p.failed || !p.completed
+			settlementFailure := effects > 0 || unanswered > 0 || execution.RecoveryBlocked == "application_reply_timeout"
+			if execution.RecoveryBoundary != nil && providerFailure && !settlementFailure && execution.RecoveryBlocked != "native_transport_retry" {
+				execution.RecoveryBlocked = "provider_resume_failed"
+			}
+			runnerObserveInterruption(&execution, execution.RecoveryBlocked)
+			cause := execution.RecoveryBlocked
+			if err := s.recoveryGatesTx(st, &execution); err != nil {
+				return err
+			}
+			if execution.RecoveryBlocked == "" {
+				execution.RecoveryBlocked = cause
+				runnerAddRecoveryBlock(&execution, execution.RecoveryBlocked)
+			}
+			if cause == "provider_resume_failed" {
+				execution.Interruption.Attempt = "provider_resume_failed"
+			}
+		} else if execution.RecoveryBoundary != nil {
+			execution.RecoveryBoundary = nil
+		}
 		if _, err := st.tx.ExecContext(st.ctx, `UPDATE runner_inputs SET state='unknown' WHERE execution_id=? AND state IN ('claimed','accepted')`, execution.ID); err != nil {
 			return err
 		}
@@ -360,6 +449,7 @@ func (s *runnerService) finishedLocked(p *adapter, failure error) {
 		_ = s.scheduleLocked(p.turn.runner.ExecutionID)
 	}
 	if err == nil {
+		s.signalRecovery(p.turn.runner.ExecutionID)
 		s.cleanupAnalysisScratch(p.turn.runner.ExecutionID)
 	}
 }
@@ -562,6 +652,13 @@ func (s *runnerService) call(ctx context.Context, p *adapter, name, callID strin
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(30 * time.Second):
+			// Retain timeout evidence independently of the eventual application reply.
+			a.mu.Lock()
+			_ = a.writeSQLLocked(context.Background(), func(st *sqliteSessionTx) error {
+				_, err := st.tx.ExecContext(st.ctx, `UPDATE runner_calls SET body=CAST(json_set(CAST(body AS TEXT),'$.reply_timed_out',json('true')) AS BLOB) WHERE id=?`, key)
+				return err
+			})
+			a.mu.Unlock()
 			return nil, errors.New("Application tool reply timed out; inspect original call before recovery.")
 		}
 	}

@@ -30,6 +30,8 @@ type runnerExecution struct {
 	RecoveryBlocked    string                      `json:"recovery_blocked,omitempty"`
 	RecoveryAttempts   int                         `json:"recovery_attempts,omitempty"`
 	RecoveryRetryAfter string                      `json:"recovery_retry_after,omitempty"`
+	Interruption       *runnerInterruption         `json:"interruption,omitempty"`
+	RecoveryBoundary   *runnerRecoveryBoundary     `json:"recovery_boundary,omitempty"`
 	RecentConversation []runnerConversationEntry   `json:"recent_conversation,omitempty"`
 	NativeWaiting      bool                        `json:"native_waiting"`
 	ID                 string                      `json:"id"`
@@ -91,6 +93,7 @@ type runnerToolCall struct {
 	SourceSessionID string          `json:"source_session_id,omitempty"`
 	AnalysisHelper  bool            `json:"analysis_helper,omitempty"`
 	IsError         bool            `json:"is_error,omitempty"`
+	ReplyTimedOut   bool            `json:"reply_timed_out,omitempty"`
 	ID              string          `json:"id"`
 	ExecutionID     string          `json:"execution_id"`
 	TurnID          string          `json:"turn_id"`

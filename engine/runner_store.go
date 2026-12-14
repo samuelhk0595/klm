@@ -161,7 +161,9 @@ func (st *sqliteSessionTx) retainRunnerChanges() error {
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				if previousState == "callback_lost" || previousState == "unavailable" {
+				recoveryTurn := execution.RecoveryBoundary != nil && execution.RecoveryBoundary.TurnID != execution.TurnID
+				lostAnswer := previousState == "reply_recorded" || previousState == "delivery_failed"
+				if previousState == "callback_lost" || previousState == "unavailable" || (recoveryTurn && lostAnswer) {
 					// A genuinely re-established native callback gets a fresh human
 					// request identity; an old protected answer is never rebound.
 					requestID = revision([]byte(requestID + "/" + execution.TurnID))

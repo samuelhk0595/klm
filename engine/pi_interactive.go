@@ -649,7 +649,7 @@ reading:
 				}
 			}
 			if message := object(raw["message"]); str(raw, "type") == "message_end" && (str(message, "role") == "user" || str(message, "customType") == "klm-steering") {
-				if err := p.runnerNativeInput(contentText(message["content"]), false); err != nil {
+				if err := p.runnerNativeInput(message["content"], false); err != nil {
 					return err
 				}
 				if err := p.finishPiSteering(contentText(message["content"])); err != nil {

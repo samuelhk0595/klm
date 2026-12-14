@@ -469,6 +469,7 @@ func (s *runnerService) jobCompleted(job runnerJob) {
 	if err != nil {
 		return
 	}
+	s.signalRecovery(job.ExecutionID)
 	if job.State == "unknown" {
 		if t := a.runs[execution.SessionID]; t != nil {
 			t.stopErr = errors.New(job.Error)
