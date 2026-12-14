@@ -162,15 +162,19 @@ func (s *runnerService) scheduleLocked(executionID string) error {
 			return controlError(409, "Execution changed before its complete-turn claim.")
 		}
 		inputs := []runnerInput{}
-		// Recovery facts must accompany the first continuation even when a large
-		// retained queue predates admission. Other retained inputs keep FIFO order.
+		// Reserve slots for recovery facts and the first actionable input even
+		// behind a passive backlog. Deliver the selected batch in ledger order.
 		recoverySource := ""
 		if recovering {
 			recoverySource = "recovery/" + execution.RecoveryBoundary.TurnID
 		}
-		rows, err := st.tx.QueryContext(st.ctx, `SELECT body FROM runner_inputs WHERE execution_id=? AND state='retained'
-			ORDER BY CASE WHEN source_kind='application_event' AND source_id=? THEN 0 ELSE 1 END,position LIMIT 32`,
-			executionID, recoverySource)
+		rows, err := st.tx.QueryContext(st.ctx, `WITH actionable AS (
+			SELECT id FROM runner_inputs WHERE execution_id=? AND state='retained' AND json_extract(body,'$.mode')<>'passive' ORDER BY position LIMIT 1
+		) SELECT body FROM (
+			SELECT body,position FROM runner_inputs WHERE execution_id=? AND state='retained'
+			ORDER BY CASE WHEN source_kind='application_event' AND source_id=? THEN 0 ELSE 1 END,
+				id=(SELECT id FROM actionable) DESC,position LIMIT 32
+		) ORDER BY position`, executionID, executionID, recoverySource)
 		if err != nil {
 			return err
 		}

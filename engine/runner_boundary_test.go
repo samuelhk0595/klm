@@ -33,13 +33,20 @@ func TestRunnerDurableBoundary(t *testing.T) {
 	project := Project{ID: newID(), Name: "Disposable", Folder: t.TempDir()}
 	execution := runnerExecution{ID: newID(), IntegrationID: newID(), ProjectID: project.ID, Key: "one-assignment", Kind: "worker", SessionID: newID(), Generation: "1", State: "idle"}
 	session := Session{ID: execution.SessionID, Origin: runnerOrigin, IntegrationID: execution.IntegrationID, RunnerID: execution.ID, Role: "runner_worker", ProjectID: project.ID, Harness: "codex", Model: "explicit-model", YOLO: true, Status: "idle", CreatedAt: now(), UpdatedAt: now()}
+	helper := session
+	helper.ID, helper.ParentID, helper.Origin, helper.Role = newID(), session.ID, "", sessionRoleSubagent
+	nativeChild := helper
+	nativeChild.ID, nativeChild.ParentID, nativeChild.RunnerID, nativeChild.IntegrationID = newID(), helper.ID, "", ""
+	hidden := []Session{session, helper, nativeChild}
 	a.mu.Lock()
 	err = a.writeSQLLocked(ctx, func(st *sqliteSessionTx) error {
 		if err := st.putRoot("projects", project.ID, project); err != nil {
 			return err
 		}
-		if err := st.createSession(session, dir); err != nil {
-			return err
+		for _, hiddenSession := range hidden {
+			if err := st.createSession(hiddenSession, dir); err != nil {
+				return err
+			}
 		}
 		if err := st.putRunnerExecution(execution); err != nil {
 			return err
@@ -85,13 +92,22 @@ func TestRunnerDurableBoundary(t *testing.T) {
 	}
 	delete(a.runs, session.ID)
 	delete(a.runs, "ordinary-turn")
-	for _, path := range []string{"/api/sessions/" + session.ID, "/api/sessions/" + session.ID + "/history", "/api/sessions/" + session.ID + "/metadata", "/api/sessions/" + session.ID + "/models", "/api/sessions/" + session.ID + "/quota"} {
-		request := httptest.NewRequest("GET", "http://localhost"+path, nil)
-		request.Header.Set("X-KLM-Read-Contract", "3")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != 404 {
-			t.Fatalf("hidden exact ID: %s -> %d", path, response.Code)
+	for _, hiddenSession := range hidden {
+		paths := []string{"/api/sessions/" + hiddenSession.ID, "/api/updates?scope=conversation&id=" + hiddenSession.ID}
+		for _, suffix := range []string{"history", "export", "events", "metadata", "models", "quota"} {
+			paths = append(paths, "/api/sessions/"+hiddenSession.ID+"/"+suffix)
+		}
+		for _, path := range paths {
+			request := httptest.NewRequest("GET", "http://localhost"+path, nil)
+			requestCtx, cancelRequest := context.WithTimeout(ctx, time.Second)
+			request = request.WithContext(requestCtx)
+			request.Header.Set("X-KLM-Read-Contract", "3")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			cancelRequest()
+			if response.Code != 404 {
+				t.Fatalf("hidden exact ID: %s -> %d", path, response.Code)
+			}
 		}
 	}
 	request := httptest.NewRequest("GET", "http://localhost/api/projects/"+project.ID+"/sessions", nil)
@@ -106,14 +122,16 @@ func TestRunnerDurableBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.sqlChanges.unsubscribe(subscription)
-	a.mu.Lock()
-	err = a.writeSQLLocked(ctx, func(st *sqliteSessionTx) error {
-		_, err := st.appendEvent(session.ID, event("assistant", "Private native evidence"))
-		return err
-	})
-	a.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
+	for _, hiddenSession := range hidden {
+		a.mu.Lock()
+		err = a.writeSQLLocked(ctx, func(st *sqliteSessionTx) error {
+			_, err := st.appendEvent(hiddenSession.ID, event("assistant", "Private native evidence"))
+			return err
+		})
+		a.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	select {
 	case notice := <-subscription.notices:
