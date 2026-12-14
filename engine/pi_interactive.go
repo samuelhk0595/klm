@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -741,16 +742,16 @@ func validatePiLibraryBinary(b binary) error {
 	}
 	// This is a compatibility gate for the installation actually probed, not a
 	// claim about future versions or graph-adapter capabilities.
+	recipe, _ := harnessRecipeFor("pi")
 	if len(b.args) != 1 || filepath.Base(b.args[0]) != "cli.js" {
-		return errors.New("Managed Pi library execution requires a validated Pi installation (0.85.1 npm CLI).")
+		return fmt.Errorf("Managed Pi Library execution requires a validated npm CLI installation (install target %s).", recipe.Version)
 	}
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(b.args[0])), "package.json"))
 	var metadata struct {
 		Version string `json:"version"`
 	}
-	recipe, _ := harnessRecipeFor("pi")
-	if err != nil || json.Unmarshal(data, &metadata) != nil || metadata.Version != recipe.Version {
-		return errors.New("Pi library exclusivity is validated for version 0.85.1 only; this installation is not supported by the managed adapter.")
+	if err != nil || json.Unmarshal(data, &metadata) != nil || !managedHarnessVersion("pi", metadata.Version) {
+		return fmt.Errorf("This Pi installation is not supported by the managed Library adapter on %s; install target is %s.", runtime.GOOS, recipe.Version)
 	}
 	return nil
 }

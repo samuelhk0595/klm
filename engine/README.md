@@ -1849,9 +1849,20 @@ select them per conversation or agent. Installation does not activate a skill.
   `<library-parent>/skill-library-trash/<operation-id>` after reference validation.
 
 Validated startup/catalog profiles on Windows target **Pi 0.85.1**, **OpenCode
-1.18.35** and **Codex 0.153.4**. Other versions fail the managed preflight rather
-than assuming compatibility. This is protocol/fixture validation, not end-to-end
-model/human acceptance. Pi discovery retains its explicit selected snapshot paths.
+1.18.35** and **Codex 0.153.4**. Linux targets **Pi 1.5.2** and **Codex 0.169.0**,
+retaining acceptance of the older Pi/Codex profiles; OpenCode remains 1.18.35.
+Other versions fail the managed preflight rather than assuming compatibility.
+This is protocol/fixture validation, not end-to-end model/human acceptance.
+Pi discovery retains its explicit selected snapshot paths.
+
+The November 29 Linux update passed the actual Pi resource-loader and owned RPC
+extension probes with empty/selected skill catalogs. Codex 0.169.0 passed native
+thread/MCP projection under both approval modes and a local model-surface fixture
+using exported production controls: unmanaged skills/tools were excluded and
+unselected MCP processes did not start. Native goal tools are also disabled, so
+the newer harness does not introduce a second task lifecycle. The previous Windows
+Codex 0.153.4 profile passed the same focused native gateway checks after the change.
+These probes used disposable storage and no real model/provider credentials.
 
 OpenCode projects native provider/model/default effort, instruction paths and
 ordinary native permissions into a private configuration root. Permission pattern
@@ -2041,11 +2052,11 @@ hardcoded. `.cmd`, `.bat`, and `.ps1` shims are never executed or parsed.
 
 Settings → Harnesses installs one selected package on the **engine computer**:
 
-| Harness | Global package/version |
-| --- | --- |
-| Pi | `@earendil-works/pi-coding-agent@0.85.1` |
-| OpenCode | `opencode-ai@1.18.35` |
-| Codex | `@openai/codex@0.153.4` |
+| Harness | Windows package/version | Linux package/version |
+| --- | --- | --- |
+| Pi | `@earendil-works/pi-coding-agent@0.85.1` | `@earendil-works/pi-coding-agent@1.5.2` |
+| OpenCode | `opencode-ai@1.18.35` | `opencode-ai@1.18.35` |
+| Codex | `@openai/codex@0.153.4` | `@openai/codex@0.169.0` |
 
 The paired-client API uses the existing authentication/origin/CSRF contract:
 
