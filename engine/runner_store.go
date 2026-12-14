@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS runner_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,i
 CREATE INDEX IF NOT EXISTS runner_events_owner ON runner_events(integration_id,seq);
 CREATE TABLE IF NOT EXISTS runner_generations(execution_id TEXT NOT NULL,generation TEXT NOT NULL,session_id TEXT NOT NULL UNIQUE,PRIMARY KEY(execution_id,generation)) STRICT;
 CREATE TABLE IF NOT EXISTS runner_requests(id TEXT PRIMARY KEY,execution_id TEXT NOT NULL,native_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,body BLOB NOT NULL,reply BLOB) STRICT;
-`
+` + runnerProjectOnboardingSchema
 
 func runnerJSON(value any) ([]byte, error) {
 	body, err := json.Marshal(value)
