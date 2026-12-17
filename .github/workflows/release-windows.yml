@@ -67,6 +67,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           name: windows-installers
@@ -81,14 +86,29 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$RELEASE_VERSION"
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v version="$RELEASE_VERSION" '
+            { sub(/\r$/, "") }
+            /^## / { if (found) exit; found = ($0 == "## " version); next }
+            found { print }
+          ' CHANGELOG.md > "$notes"
+          if grep -q '[^[:space:]]' "$notes"; then
+            args=(--notes-file "$notes")
+          else
+            echo "::warning::No changelog entry for $tag. Using GitHub-generated notes."
+            args=(--generate-notes)
+          fi
           if existing=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$existing" = "false" ]; then
               echo "Release $tag is already published; preserving its assets."
               exit 0
             fi
+            if [[ ${args[0]} == --notes-file ]]; then
+              gh release edit "$tag" --notes-file "$notes"
+            fi
           else
             gh release create "$tag" --target "$RELEASE_COMMIT" \
-              --title "KLM $RELEASE_VERSION" --generate-notes --draft
+              --title "KLM $RELEASE_VERSION" "${args[@]}" --draft
           fi
           gh release upload "$tag" installers/* --clobber
           gh release edit "$tag" --draft=false
