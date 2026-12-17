@@ -18,6 +18,7 @@ import { bindDraftDiscard, flushDrafts, useEngineDraft } from '../drafts/draftSt
 import { beginLocalActivity } from '../engines/localActivities';
 import { getAgent } from './api';
 import { AgentProblemMessage } from './AgentProblemMessage';
+import { AgentPromptEditor } from './AgentPromptEditor';
 
 type EditorSection = 'general' | 'prompt' | 'skills' | 'connections' | 'graphs';
 
@@ -55,6 +56,7 @@ export function AgentEditorDialog({ agent, agents, projectId: managedProject, ma
     : managed ? scope === 'global' ? { kind: 'global' } : { kind: 'project', projectId: projectId! } : undefined;
   const dialog = useRef<HTMLDialogElement>(null);
   const [section, setSection] = useState<EditorSection>('general');
+  const [promptExpanded, setPromptExpanded] = useState(false);
   useEffect(() => {
     dialog.current?.showModal();
     dialog.current?.querySelector<HTMLInputElement>('input')?.focus();
@@ -107,10 +109,11 @@ export function AgentEditorDialog({ agent, agents, projectId: managedProject, ma
     }));
   }
 
-  return <dialog ref={dialog} className="settings-dialog agent-definition-dialog" aria-labelledby={`${id}-title`} onCancel={event => {
+  return <dialog ref={dialog} className={`settings-dialog agent-definition-dialog${promptExpanded ? ' prompt-expanded' : ''}`} aria-labelledby={promptExpanded ? `${id}-prompt-label` : `${id}-title`} onCancel={event => {
     event.stopPropagation();
-    if (saving) event.preventDefault();
-    else onClose();
+    if (promptExpanded || saving) event.preventDefault();
+    if (promptExpanded) setPromptExpanded(false);
+    else if (!saving) onClose();
   }} onClose={event => { event.stopPropagation(); onClose(); }}>
     <form className="agent-definition-form" onKeyDown={event => {
       if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type === 'search') event.preventDefault();
@@ -159,10 +162,8 @@ export function AgentEditorDialog({ agent, agents, projectId: managedProject, ma
             {!!efforts.length && <Slider label="Effort level" min={0} max={efforts.length - 1} value={Math.max(0, efforts.indexOf(draft.effort))} valueText={effortLabel(draft.effort)} marks={efforts.map((effort, index) => ({ value: index, label: effortLabel(effort) }))} onValueChange={index => setDraft(current => ({ ...current, effort: efforts[index] }))} />}
           </section>
         </div>}
-        {section === 'prompt' && <div className="agent-editor-field agent-editor-prompt">
-          <label htmlFor={`${id}-prompt`}>Prompt</label>
-          <Textarea id={`${id}-prompt`} required value={draft.prompt} onChange={event => setDraft(current => ({ ...current, prompt: event.target.value }))} />
-        </div>}
+        {section === 'prompt' && <AgentPromptEditor id={`${id}-prompt`} value={draft.prompt} expanded={promptExpanded}
+          onExpandedChange={setPromptExpanded} onChange={prompt => setDraft(current => ({ ...current, prompt }))} />}
         {(section === 'skills' || section === 'connections') && <div className="agent-editor-library session-library-dialog">
           <SessionCapabilityPicker key={section} agentCategory={section} general={false} disabled={saving} harness={draft.defaultHarness}
             value={{ skills: draft.skills, mcpConnections: draft.mcpConnections }} onChange={selection => setDraft(current => ({ ...current, ...selection }))} />
