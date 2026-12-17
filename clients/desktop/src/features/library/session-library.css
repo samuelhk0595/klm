@@ -31,6 +31,8 @@
 .session-picker-workspace { display: grid; grid-template-columns: minmax(260px, .85fr) minmax(0, 1.15fr); flex: 1; min-height: 0; }
 .session-picker-browser { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--color-divider); background: var(--color-surface-subtle); }
 .session-picker-filters { padding: var(--space-4) var(--space-4) var(--space-2); display: grid; gap: var(--space-2); flex-shrink: 0; }
+.session-picker-search-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.session-picker-search-row > .session-picker-search { flex: 1; }
 .session-picker-search { position: relative; min-width: 0; }
 .session-picker-search > svg { position: absolute; left: var(--space-3); top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--color-text-muted); pointer-events: none; }
 .session-picker-search > input { width: 100%; padding-left: var(--space-8); min-height: 38px; background: var(--color-surface); }

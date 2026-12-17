@@ -2,6 +2,11 @@
 
 ## 0.8.12
 
+### Agent editor
+
+- Edit identity and execution settings side by side in a wider dialog. Switch between General, Prompt, Skills, MCP connections and any linked graphs without losing your draft.
+- Search skills, inspect connections and select individual tools with the same Library picker used in chat.
+
 ### MCP connections
 
 - **Settings → Library** now discovers tools when you save a connection with the required credentials, including after OAuth authorization. For local stdio servers, set a fixed working directory to enable discovery on save.
