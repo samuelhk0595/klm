@@ -273,39 +273,58 @@ func (a *app) completeMCPOAuth(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "OAuth token exchange failed. Authenticate again from Library.")
 		return
 	}
+	connection, err := a.saveMCPOAuthToken(r.Context(), tx, token)
+	if err != nil {
+		sqlHTTPError(w, err)
+		return
+	}
+	// Discovery reads the new token and must run after releasing credentialMu.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+	connection, err = a.refreshMCPCatalog(r.Context(), connection)
+	message := "Authentication complete."
+	if err != nil || connection.LastTestError != "" {
+		message += " Tool discovery failed. Retry Test connection in Library."
+	}
+	if tx.ReturnURL != "" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authentication complete</title><h1>`+html.EscapeString(message)+`</h1><p><a href="`+html.EscapeString(tx.ReturnURL)+`">Return to Library</a></p></html>`)
+	} else {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, message+" Return to Library and refresh the connection.")
+	}
+}
+
+func (a *app) saveMCPOAuthToken(ctx context.Context, tx *mcpOAuthTransaction, token *oauth2.Token) (MCPConnection, error) {
 	a.credentialMu.Lock()
 	defer a.credentialMu.Unlock()
 	credential, err := a.readMCPCredential(tx.CredentialID)
 	if err != nil {
-		fail(w, 409, "Credentials changed during OAuth. Authenticate again.")
-		return
+		return MCPConnection{}, controlError(409, "Credentials changed during OAuth. Authenticate again.")
 	}
 	credential.Token, credential.OAuthConfig, credential.Resource = token, &tx.Config, tx.Resource
 	blob, err := a.protectCredential(credential)
 	if err != nil {
-		fail(w, 500, err.Error())
-		return
+		return MCPConnection{}, controlError(500, err.Error())
 	}
 	a.libraryMu.Lock()
 	defer a.libraryMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	connection, exists, readErr := a.mcpConnectionLocked(r.Context(), tx.ConnectionID)
+	connection, exists, readErr := a.mcpConnectionLocked(ctx, tx.ConnectionID)
 	if readErr != nil {
-		sqlHTTPError(w, readErr)
-		return
+		return MCPConnection{}, readErr
 	}
 	if !exists || connection.Revision != tx.Revision || connection.CredentialID != tx.CredentialID {
-		fail(w, 409, "Connection changed during OAuth. Authenticate again.")
-		return
+		return MCPConnection{}, controlError(409, "Connection changed during OAuth. Authenticate again.")
 	}
-	id := connection.CredentialID
-	if id == "" {
-		id = newID()
+	if connection.CredentialID == "" {
+		connection.CredentialID = newID()
 	}
-	var persistErr error
+	// Reauthorization can change the account and tools even when the ID is reused.
+	connection.Revision = newID()
+	connection.Catalog, connection.LastTestAt, connection.LastTestError = nil, "", ""
 	if a.store != nil {
-		persistErr = a.writeSQLLocked(r.Context(), func(st *sqliteSessionTx) error {
+		err = a.writeSQLLocked(ctx, func(st *sqliteSessionTx) error {
 			var current MCPConnection
 			if err := decodeSQLiteRecord(st.ctx, st.tx, "mcp_connections", connection.ID, 8<<20, &current); err != nil {
 				return err
@@ -313,34 +332,21 @@ func (a *app) completeMCPOAuth(w http.ResponseWriter, r *http.Request) {
 			if current.Revision != tx.Revision || current.CredentialID != tx.CredentialID {
 				return controlError(409, "Connection changed during OAuth. Authenticate again.")
 			}
-			if err := st.putRoot("mcp_credentials", id, blob); err != nil {
+			if err := st.putRoot("mcp_credentials", connection.CredentialID, blob); err != nil {
 				return err
 			}
-			current.CredentialID = id
-			return st.putRoot("mcp_connections", current.ID, current)
+			return st.putRoot("mcp_connections", connection.ID, connection)
 		})
 	} else {
-		persistErr = a.commitLocked(func(d *diskState) {
+		err = a.commitLocked(func(d *diskState) {
 			if d.MCPCredentials == nil {
 				d.MCPCredentials = map[string][]byte{}
 			}
-			d.MCPCredentials[id] = blob
-			c := d.MCPConnections[connection.ID]
-			c.CredentialID = id
-			d.MCPConnections[c.ID] = c
+			d.MCPCredentials[connection.CredentialID] = blob
+			d.MCPConnections[connection.ID] = connection
 		})
 	}
-	if persistErr != nil {
-		sqlHTTPError(w, persistErr)
-		return
-	}
-	if tx.ReturnURL != "" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authentication complete</title><h1>Authentication complete</h1><p><a href="`+html.EscapeString(tx.ReturnURL)+`">Return to Library</a></p></html>`)
-	} else {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = io.WriteString(w, "Authentication complete. Return to Library and refresh the connection.")
-	}
+	return connection, err
 }
 
 func (a *app) disconnectMCPOAuth(w http.ResponseWriter, r *http.Request) {

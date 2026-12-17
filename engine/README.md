@@ -1923,12 +1923,19 @@ children cannot receive/dispatch root conversation-role tools or the internal sk
 
 ### MCP connections and OAuth
 
-Create/edit connections without starting them. **Test connection** is explicit and
-can execute a local server. Stdio uses an executable plus separate args, a fixed cwd
+Library creates and edits (`POST`/`PATCH`) save the configuration first, then
+probe the server for tools before responding. This can execute the configured
+local server. **Test connection** repeats the same discovery. A failed probe
+records a diagnostic without undoing the save; an unchanged configuration and
+credential reference retain the last valid catalog. Manual authentication needs
+saved credentials. OAuth discovery runs after authorization and on subsequent
+authenticated saves. Discovery never selects tools or calls them.
+
+Stdio uses an executable plus separate args, a fixed cwd
 or the actual execution cwd, and protected explicit environment entries. Shell shims
 are rejected; use an executable such as `node.exe` and an already installed entry
-point. No runtime/package is installed implicitly. A test of an execution-relative
-stdio connection requires temporarily configuring a fixed directory; actual graph
+point. No runtime/package is installed implicitly. Library discovery and testing
+require a fixed directory; execution-relative stdio skips discovery on save. Graph
 activations always resolve their own directories/worktrees.
 
 The KLM Agent's private `mcp_connection_add` tool accepts `{name, config}` on the

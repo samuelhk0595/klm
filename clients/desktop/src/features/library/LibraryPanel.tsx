@@ -42,7 +42,7 @@ export function LibraryPanel({ onGeneralAgent }: { onGeneralAgent?: () => void }
   async function preview(kind: string, id: string, name: string) {
     await action(async () => setDeletion({ kind, id, name, preview: await request<DeletionPreview>(`/api/library/${kind}/${encodeURIComponent(id)}/deletion?limit=25`) }));
   }
-  if (editing) return <ConnectionEditor key={editing === 'new' ? 'new' : editing.id} connection={editing === 'new' ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); refresh(); }} />;
+  if (editing) return <ConnectionEditor key={editing === 'new' ? 'new' : editing.id} connection={editing === 'new' ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={warning => { setEditing(undefined); refresh(); if (warning) setError(warning); }} />;
   return <section className="library-panel" aria-labelledby="library-title">
     <div className="settings-panel-title"><h3 id="library-title">Library</h3><Button size="sm" disabled={busy} onClick={refresh}>Refresh</Button></div>
     <Input aria-label="Search Library items" placeholder="Search Library" value={search} onChange={event => setSearch(event.target.value)} />
@@ -61,7 +61,8 @@ export function LibraryPanel({ onGeneralAgent }: { onGeneralAgent?: () => void }
       <div><strong>{connection.name}</strong><p className="muted">{connection.config.transport === 'stdio' ? connection.config.command : connection.config.url}</p>
         <small>{connection.catalog ? `${connection.catalog.tools.length} known tools${connection.catalog.resources ? ' · Resources' : ''}` : 'Not discovered'} · {connection.lastTestAt ? `Last test ${new Date(connection.lastTestAt).toLocaleString()}` : 'Never tested'}</small>
         {connection.lastTestError && <p className="form-error">{connection.lastTestError}</p>}
-        {connection.config.auth !== 'none' && <p className="muted">{connection.credentialsConfigured ? 'Credentials configured' : 'Authentication required'}</p>}
+        {connection.config.transport === 'stdio' && !connection.config.cwd && <p className="muted">Set a fixed working directory to discover tools in Library.</p>}
+        {connection.config.auth !== 'none' && <p className="muted">{connection.config.auth === 'oauth' && !connection.catalog && !connection.lastTestAt ? 'Authenticate to discover tools.' : connection.credentialsConfigured ? 'Credentials configured' : 'Authentication required'}</p>}
         <details><summary>Known tools</summary>{connection.catalog?.tools.map(tool => <p key={tool.name}><strong>{tool.name}</strong>{tool.description && <> · {tool.description}</>}</p>)}</details>
       </div>
       <div className="library-item-actions"><Button size="sm" disabled={busy} onClick={() => setEditing(connection)}>Edit</Button><Button size="sm" disabled={busy} onClick={() => void action(() => request(`${libraryPath(connection.id)}/test`, 'POST', {}))}>Test connection</Button>
@@ -85,7 +86,7 @@ export function LibraryPanel({ onGeneralAgent }: { onGeneralAgent?: () => void }
   </section>;
 }
 
-function ConnectionEditor({ connection, onClose, onSaved }: { connection?: EditingConnection; onClose: () => void; onSaved: () => void }) {
+function ConnectionEditor({ connection, onClose, onSaved }: { connection?: EditingConnection; onClose: () => void; onSaved: (warning?: string) => void }) {
   const key = `form.mcp:${connection?.id ?? 'new'}`;
   const forgetDrafts = bindDraftDiscard();
   const [revision] = useEngineDraft(`${key}.revision`, connection?.revision ?? '', true);
@@ -108,11 +109,11 @@ function ConnectionEditor({ connection, onClose, onSaved }: { connection?: Editi
       const parsed: unknown = JSON.parse(args);
       if (!Array.isArray(parsed) || !parsed.every(arg => typeof arg === 'string')) throw new Error('Arguments must be a JSON array of strings.');
       await flushDrafts();
-      await request(connection ? libraryPath(connection.id) : '/api/library/mcp', connection ? 'PATCH' : 'POST', {
+      const saved = await request<{ discoveryWarning?: string }>(connection ? libraryPath(connection.id) : '/api/library/mcp', connection ? 'PATCH' : 'POST', {
         name, revision, config: { ...config, args: parsed }, removeSecrets,
         ...(replaceSecrets ? { secrets: { environment: JSON.parse(environment), headers: JSON.parse(headers), bearer, clientSecret: secret } } : {}),
       });
-      forgetDrafts(key); onSaved();
+      forgetDrafts(key); onSaved(saved.discoveryWarning);
     } catch (reason) { setError(failure(reason)); } finally { setSaving(false); finished(); }
   }}>
     <h3>{connection ? 'Edit connection' : 'New MCP connection'}</h3>
@@ -138,6 +139,9 @@ function ConnectionEditor({ connection, onClose, onSaved }: { connection?: Editi
       </>}
       {config.auth === 'oauth' && <label>Client secret<Input type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} /></label>}
     </>}
+    <p className="muted">{config.transport === 'stdio'
+      ? config.cwd ? 'Saving starts the local server to discover tools when credentials are ready.' : 'Set a fixed working directory to discover tools on save.'
+      : config.auth === 'oauth' ? 'Tools are discovered after authentication.' : 'Saving contacts the server to discover tools when credentials are ready.'}</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions"><Button disabled={saving} onClick={() => { forgetDrafts(key); onClose(); }}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>{saving ? 'Saving...' : 'Save connection'}</Button></div>
   </form>;

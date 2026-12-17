@@ -848,6 +848,13 @@ Registration saves non-secret configuration without starting the server, discove
 tools or changing selections. Credentials, OAuth and **Test connection** remain in
 Settings → Library.
 
+Saving a connection in Settings → Library automatically discovers tools once
+credentials are available, including after OAuth authorization. This can start a
+local stdio server when a fixed working directory is configured. Execution-relative
+stdio connections require a fixed directory for Library discovery. A failed probe
+leaves the connection saved and can be retried with **Test connection**. Discovery
+does not select tools.
+
 The status-row Library button replaces the reference skill/MCP counts and opens
 the selection for its actual composer conversation, including overlays and Focus.
 Side conversations expose Library in Session options without status-row counts.

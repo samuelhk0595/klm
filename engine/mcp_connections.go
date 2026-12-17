@@ -204,12 +204,37 @@ func (a *app) saveMCPConnection(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 	c, err := a.saveMCPConnectionConfig(r.Context(), r.PathValue("connectionID"), body, nil)
 	if err != nil {
 		sqlHTTPError(w, err)
 		return
 	}
+	// Only Library saves start a server. Agent registration is configuration-only.
+	if a.canDiscoverOnSave(c) {
+		updated, err := a.refreshMCPCatalog(r.Context(), c)
+		if err != nil {
+			// The configuration already committed. Don't encourage a duplicate POST.
+			result := publicMCPConnection(c)
+			result["discoveryWarning"] = "Connection saved, but discovery results could not be saved. Refresh Library and retry Test connection."
+			respond(w, 200, result)
+			return
+		}
+		c = updated
+	}
 	respond(w, 200, publicMCPConnection(c))
+}
+
+func (a *app) canDiscoverOnSave(c MCPConnection) bool {
+	if c.Config.Transport == "stdio" && c.Config.CWD == "" {
+		return false
+	}
+	if c.Config.Auth == "oauth" {
+		// A configured client secret alone is not an authorized connection.
+		credential, err := a.readMCPCredential(c.CredentialID)
+		return err != nil || credential.Token != nil && credential.OAuthConfig != nil
+	}
+	return c.Config.Auth == "none" || c.CredentialID != ""
 }
 
 // canSaveLocked, when supplied by a turn, rechecks its ownership under a.mu
@@ -278,6 +303,10 @@ func (a *app) saveMCPConnectionConfig(ctx context.Context, id string, body mcpCo
 		}
 		c.CredentialID = newID()
 	}
+	// A rename or unchanged save can retain the last good catalog if offline.
+	if exists && old.CredentialID == c.CredentialID && permissionHash(old.Config) == permissionHash(c.Config) {
+		c.Catalog, c.LastTestAt, c.LastTestError = old.Catalog, old.LastTestAt, old.LastTestError
+	}
 	c.Revision = newID()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -325,7 +354,18 @@ func (a *app) testMCPConnection(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Set a fixed directory to test this local server; turns otherwise use their execution directory.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	c, err := a.refreshMCPCatalog(r.Context(), c)
+	if err != nil {
+		sqlHTTPError(w, err)
+		return
+	}
+	respond(w, 200, publicMCPConnection(c))
+}
+
+// Probe without holding Library or credential locks. A failed probe is a saved
+// diagnostic; only a failure to commit the result is returned to the caller.
+func (a *app) refreshMCPCatalog(parent context.Context, c MCPConnection) (MCPConnection, error) {
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	live, err := a.connectMCP(ctx, snapshotMCPConnection(c, MCPSelection{ConnectionID: c.ID}), c.Config.CWD, nil)
 	var catalog *MCPCatalog
@@ -339,49 +379,38 @@ func (a *app) testMCPConnection(w http.ResponseWriter, r *http.Request) {
 	message := ""
 	if err != nil {
 		message = "Connection test failed. Check the executable, endpoint and authentication on the engine computer."
+		catalog = nil
 	}
 	a.libraryMu.Lock()
 	defer a.libraryMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	apply := func(current MCPConnection) error {
+		if current.Revision != c.Revision || current.CredentialID != c.CredentialID {
+			return controlError(409, "Connection changed during the test. Reload.")
+		}
+		current.LastTestAt, current.LastTestError = now(), message
+		if catalog != nil {
+			current.Catalog = catalog
+		}
+		c = current
+		return nil
+	}
 	if a.store != nil {
-		err := a.writeSQLLocked(r.Context(), func(st *sqliteSessionTx) error {
+		persistErr := a.writeSQLLocked(parent, func(st *sqliteSessionTx) error {
 			var current MCPConnection
 			if err := decodeSQLiteRecord(st.ctx, st.tx, "mcp_connections", c.ID, 8<<20, &current); err != nil {
 				return err
 			}
-			if current.Revision != c.Revision {
-				return controlError(409, "Connection changed during the test. Reload.")
+			if err := apply(current); err != nil {
+				return err
 			}
-			current.LastTestAt, current.LastTestError = now(), message
-			if catalog != nil {
-				current.Catalog = catalog
-			}
-			c = current
 			return st.putRoot("mcp_connections", c.ID, c)
 		})
-		if err != nil {
-			sqlHTTPError(w, err)
-			return
-		}
-		respond(w, 200, publicMCPConnection(c))
-		return
+		return c, persistErr
 	}
-	if current, ok := a.state.MCPConnections[c.ID]; !ok || current.Revision != c.Revision {
-		fail(w, 409, "Connection changed during the test. Reload.")
-		return
+	if err := apply(a.state.MCPConnections[c.ID]); err != nil {
+		return c, err
 	}
-	if err := a.commitLocked(func(d *diskState) {
-		current := d.MCPConnections[c.ID]
-		current.LastTestAt = now()
-		current.LastTestError = message
-		if catalog != nil {
-			current.Catalog = catalog
-		}
-		d.MCPConnections[c.ID] = current
-	}); err != nil {
-		fail(w, 503, err.Error())
-		return
-	}
-	respond(w, 200, publicMCPConnection(a.state.MCPConnections[c.ID]))
+	return c, a.commitLocked(func(d *diskState) { d.MCPConnections[c.ID] = c })
 }
