@@ -363,14 +363,20 @@ func (s *runnerService) recoverDrainedTx(st *sqliteSessionTx, execution *runnerE
 	}
 	// This is reference data, not a replay of an unknown input or a claimed
 	// native callback. The immutable application role supplies recovery guidance.
-	context := runnerRawJSON(map[string]any{
+	evidence := map[string]any{
 		"kind": "runner_recovery", "previous_turn_id": execution.TurnID,
 		"original_session_id": execution.SessionID, "original_native_id": native.ID,
 		"workspace": execution.Workspace, "processes_drained": true,
 		"prior_inputs_with_unknown_inclusion": inputs,
 		"retained_calls":                      calls, "retained_jobs": jobs, "native_requests_requiring_reestablishment": requests,
 		"original_callback_consumption_confirmed": false,
-	})
+	}
+	if len(proofs) > 0 && proofs[0].Member != nil {
+		// Retain the original attribution, including answers whose steering header
+		// was included by an older engine without the corresponding message body.
+		evidence["missing_member_result"] = proofs[0].Member
+	}
+	context := runnerRawJSON(evidence)
 	if len(context) > 120<<10 {
 		runnerAddRecoveryBlock(execution, "recovery_context_exceeds_input_limit")
 		return nil

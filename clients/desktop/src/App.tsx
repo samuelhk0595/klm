@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AutoPage } from './features/pagination/AutoPage';
 import { captureScrollAnchor } from './features/pagination/scrollAnchor';
-import { ArrowLeft, Download, Focus, GitBranch, Maximize2, Minimize2, Minus, PanelLeft, PanelRight, PanelsTopLeft } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Download, FileDiff, Focus, GitBranch, Maximize2, Minimize2, Minus, PanelLeft, PanelRight, PanelsTopLeft } from 'lucide-react';
 import { IS_DESKTOP, IS_MOBILE_HOST, openContentDownload, openFocus, startWindowDrag } from './platform';
 import { bindEngineIdentity, currentEngineIdentity, engineStorageKey, persistEngineIdentity } from './engineIdentity';
 import { Button, IconButton } from './design-system/Button';
@@ -62,6 +62,20 @@ const GraphView = lazy(() => import('./features/graphs/GraphView').then(module =
 const ActivityBoardPage = lazy(() => import('./features/activity-board/ActivityBoardPage').then(module => ({ default: module.ActivityBoardPage })));
 type SessionTab = 'chat' | 'graph' | `subagent:${string}`;
 type MobileChatSheet = { id: string; sessionId: string; subagentId?: string };
+
+function BranchIndicator({ metadata }: { metadata: SessionMetadata }) {
+  const { gitBranch, gitChanges, gitAhead } = metadata;
+  const hasUnpushedCommits = gitAhead != null && gitAhead > 0;
+  const label = [gitBranch, gitChanges != null && `${gitChanges} changed ${gitChanges === 1 ? 'file' : 'files'}`,
+    hasUnpushedCommits && `${gitAhead} ${gitAhead === 1 ? 'commit' : 'commits'} ahead of upstream`,
+    gitAhead == null && gitChanges != null && 'No upstream comparison available',
+  ].filter(Boolean).join(' · ');
+  return <span className="mode-label session-header-branch" role="img" aria-label={label} title={label}>
+    <GitBranch aria-hidden="true" /><span className="branch-name">{gitBranch}</span>
+    {gitChanges != null && <span className="branch-stat" data-pending={gitChanges > 0 ? 'changes' : undefined}><FileDiff aria-hidden="true" />{gitChanges}</span>}
+    {hasUnpushedCommits && <span className="branch-stat" data-pending="push"><ArrowUp aria-hidden="true" />{gitAhead}</span>}
+  </span>;
+}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'The engine request failed. Please retry.';
@@ -356,7 +370,7 @@ export function App() {
   }, [sessions, IS_DESKTOP && loaded, draftStorage.ready]);
   // Spawned sessions arrive in the multiplexed inventory; no history scan or
   // reconnect is necessary to discover them.
-  const gitBranch = sessionMetadata?.sessionId === activeId ? sessionMetadata.gitBranch ?? '' : '';
+  const branchMetadata = sessionMetadata?.sessionId === activeId && sessionMetadata?.gitBranch ? sessionMetadata : null;
   const working = session?.status === 'running' || !!localMessages[activeId]?.some(item => item.status === 'sending');
   const awaitingPermission = !!session?.permissions?.length;
   const awaitingQuestion = !!session?.questions?.length;
@@ -621,19 +635,30 @@ export function App() {
     }
     const controller = new AbortController();
     setSessionMetadata(current => current?.sessionId === activeId ? current : { sessionId: activeId });
+    let refreshing = false;
     async function refreshMetadata() {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
       const requestId = ++metadataRequest.current;
       try {
         const next = await request<SessionMetadata>(`/api/sessions/${encodeURIComponent(activeId)}/metadata`, 'GET', undefined, 15000, controller.signal);
         if (!controller.signal.aborted && requestId === metadataRequest.current && next.sessionId === activeId) setSessionMetadata(next);
       } catch {
         if (!controller.signal.aborted && requestId === metadataRequest.current) setSessionMetadata({ sessionId: activeId });
+      } finally {
+        refreshing = false;
       }
     }
     void refreshMetadata();
     const onFocus = () => void refreshMetadata();
     window.addEventListener('focus', onFocus);
-    return () => { controller.abort(); window.removeEventListener('focus', onFocus); };
+    const timer = window.setInterval(onFocus, 15000);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      controller.abort(); window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [activeId, session?.status]);
 
   const applyGraph = useCallback((snapshot: ConversationGraphState) => {
@@ -780,18 +805,20 @@ export function App() {
     for (const item of submissionControllers.current.values()) if (item.sessionId === id) item.controller.abort();
     submissionTails.current.delete(id);
   }
-  async function updateSession(target: Session, action: 'messages' | 'stop' | 'harness', body: (ComposerDraft & { sources?: SourceReference[]; mode?: SendMode }) | { harness: Harness['id'] } | Record<string, never>) {
-    const identity = currentEngineIdentity();
+  async function updateSession(target: Session, action: 'messages' | 'stop' | 'close' | 'harness', body: (ComposerDraft & { sources?: SourceReference[]; mode?: SendMode }) | { harness: Harness['id'] } | Record<string, never>) {
+    const interrupt = action === 'stop' || action === 'close';
     const id = target.id;
     let stopBody: { automationRunId: string } | undefined;
-    if (action === 'stop' && target.automation?.status === 'running') {
+    if (interrupt && target.automation?.status === 'running') {
       stopBody = { automationRunId: target.automation.runId };
     }
     if (action === 'harness' && target.role === 'general_agent' && generalHarnessBlocked(target)) return false;
-    if (action === 'stop') interruptSubmissions(id);
-    if (action !== 'stop' && pending.current.has(id)) return false;
-    if (action !== 'stop') pending.current.add(id);
-    if (action !== 'stop') setPendingSessions(current => ({ ...current, [id]: true }));
+    if (interrupt) interruptSubmissions(id);
+    else {
+      if (pending.current.has(id)) return false;
+      pending.current.add(id);
+      setPendingSessions(current => ({ ...current, [id]: true }));
+    }
     setSessionErrors(current => ({ ...current, [id]: '' }));
     try {
       const next = await request<SessionResponse>(`/api/sessions/${encodeURIComponent(id)}/${action}`, action === 'harness' ? 'PATCH' : 'POST', stopBody ?? body);
@@ -801,7 +828,7 @@ export function App() {
       setSessionErrors(current => ({ ...current, [id]: errorMessage(error) }));
       return false;
     } finally {
-      if (action !== 'stop') { pending.current.delete(id); setPendingSessions(current => ({ ...current, [id]: false })); }
+      if (!interrupt) { pending.current.delete(id); setPendingSessions(current => ({ ...current, [id]: false })); }
     }
   }
   async function patchSession(target: Pick<Session, 'id'>, body: { title?: string; archived?: boolean; topicId?: string }): Promise<string | null> {
@@ -1250,6 +1277,7 @@ export function App() {
       onArchivedCollapsedChange={collapsed => setWorkspaceNavigation(current => ({ ...current, collapsedArchivedProjects: collapsed ? [...new Set([...current.collapsedArchivedProjects, project.id])] : current.collapsedArchivedProjects.filter(id => id !== project.id) }))}
       onNew={newSession} onRename={setRenamingSession} onEditTopic={topic => setEditingTopic({ projectId: project.id, topic })}
       onCreateTopic={() => setCreatingTopicProjectId(project.id)}
+      onCloseSession={target => updateSession(target, 'close', {})}
       onArchiveSession={async (target, archived) => (await patchSession(target, { archived })) === null}
       onArchiveTopic={async (topic, archived) => (await patchTopic(project.id, topic, { archived })) === null}
       onMoveSession={async (target, topic) => (await patchSession(target, { topicId: topic.id })) === null}
@@ -1257,7 +1285,9 @@ export function App() {
       onSelect={id => { navigation.current += 1; setWorkspaceNavigation(current => ({ ...current, selectedSessions: { ...current.selectedSessions, [project.id]: id } })); setView('chat'); setSidebarOpen(false); setMobileNavigationOpen(false); }}
       onClose={() => setSidebarOpen(false)} onAgents={() => { navigation.current += 1; setAgentsVisit(current => current + 1); setView('agents'); setSidebarOpen(false); }} onGraphs={() => { navigation.current += 1; setGraphsVisit(current => current + 1); setView('graphs'); setSidebarOpen(false); }} onProjectSettings={openProjectSettings} onActivityBoard={() => openBoard(project.id)} hasTaskProvider={tasksBoard.config?.connections.some(c => c.projectId === project.id) ?? false} />}
     <main className="main-panel">
-      {!(IS_MOBILE_HOST && generalView) && <header className="session-header"><div id="workspace-header-leading" className="header-leading">{!generalView && !boardView && project && (IS_MOBILE_HOST && view === 'chat' && session ? <IconButton label="Back to sessions" className="mobile-session-back" onClick={() => { navigation.current += 1; setSidebarOpen(false); setMobileNavigationOpen(true); }}><ArrowLeft /></IconButton> : <IconButton label="Open sessions" className="mobile-nav" onClick={() => setSidebarOpen(true)}><PanelLeft /></IconButton>)}<h1>{boardView ? 'Tasks' : generalView ? 'KLM Agent' : view === 'chat' && session ? <button className="session-title-button" title="Rename session" onClick={() => setRenamingSession(session)}>{session.title}</button> : view === 'design' ? 'Design system' : view === 'agents' ? 'Agents' : view === 'graphs' ? 'Graphs' : project?.name ?? 'KLM'}</h1>{view === 'chat' && session && gitBranch && <span className="mode-label session-header-branch" title={gitBranch}><GitBranch aria-hidden="true" /><span>{gitBranch}</span></span>}</div><div id="workspace-header-actions" className="header-actions">
+      {!(IS_MOBILE_HOST && generalView) && <header className="session-header"><div id="workspace-header-leading" className="header-leading">{!generalView && !boardView && project && (IS_MOBILE_HOST && view === 'chat' && session ? <IconButton label="Back to sessions" className="mobile-session-back" onClick={() => { navigation.current += 1; setSidebarOpen(false); setMobileNavigationOpen(true); }}><ArrowLeft /></IconButton> : <IconButton label="Open sessions" className="mobile-nav" onClick={() => setSidebarOpen(true)}><PanelLeft /></IconButton>)}<h1>{boardView ? 'Tasks' : generalView ? 'KLM Agent' : view === 'chat' && session ? <button className="session-title-button" title="Rename session" onClick={() => setRenamingSession(session)}>{session.title}</button> : view === 'design' ? 'Design system' : view === 'agents' ? 'Agents' : view === 'graphs' ? 'Graphs' : project?.name ?? 'KLM'}</h1>
+        {view === 'chat' && session && branchMetadata && <BranchIndicator metadata={branchMetadata} />}
+      </div><div id="workspace-header-actions" className="header-actions">
         {session && chatView && <Button size="sm" className="export-button" onClick={exportSession}>Session log<Download /></Button>}
         {focusEnabled && <IconButton label="Minimize window" className="focus-minimize-button" onClick={() => setFocusMinimized(true)}><Minus /></IconButton>}
         {IS_DESKTOP ? <IconButton label="Focus" onClick={() => void focus()}><Focus /></IconButton> : !IS_MOBILE_HOST && <IconButton label={focusMaximized ? 'Restore window' : 'Maximize window'} aria-pressed={focusMaximized} onClick={() => setFocusMaximized(current => !current)}>{focusMaximized ? <Minimize2 /> : <Maximize2 />}</IconButton>}

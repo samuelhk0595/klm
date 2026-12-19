@@ -130,8 +130,12 @@ func TestAgentCatalogCP1aStorageProbe(t *testing.T) {
 			a.authoringMu.Lock()
 			renamed, err := a.mutateCatalogAgentLocked(ctx, Project{}, created.ID, saveCatalogAgentBody{Agent: definition, Revision: created.Revision, SourceUID: uid}, false)
 			a.authoringMu.Unlock()
-			if err != nil || renamed.Source.SourceUID != uid {
+			if err != nil || renamed.Source.SourceUID != uid || renamed.ID != created.ID || renamed.Source.ID != created.ID {
 				t.Fatalf("rename lost identity: %v", err)
+			}
+			updated, err := a.agentCatalog(ctx, "")
+			if err != nil || len(updated.Agents) != 1 || updated.Agents[0].ID != created.ID || updated.Agents[0].Name != definition.Name {
+				t.Fatalf("renamed agent did not reload under its original identifier: %v", err)
 			}
 			// Persist an intent without finishing it, then exercise real recovery.
 			change := AgentCatalogChange{ID: newID(), RemoveGlobal: uid, Sources: []AgentSourceRecord{{ID: agentSourceRecordID(renamed.Source, ""), Source: renamed.Source, Revision: renamed.Revision, State: "deleted"}}}

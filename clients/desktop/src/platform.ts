@@ -102,6 +102,15 @@ export async function openFocus() {
   await invoke('open_focus');
 }
 
+export async function openProjectInVSCode(folder: string) {
+  if (IS_DESKTOP) return invoke<void>('open_project_in_vscode', { folder });
+  const windows = /^[a-z]:[\\/]/i.test(folder);
+  const path = windows ? folder.slice(2).replaceAll('\\', '/') : folder;
+  if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Expected a local project folder.');
+  const drive = windows ? `/${folder.slice(0, 2)}` : '';
+  window.location.assign(`vscode://file${drive}${path.split('/').map(encodeURIComponent).join('/')}`);
+}
+
 export async function startWindowDrag() {
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
   await getCurrentWindow().startDragging();

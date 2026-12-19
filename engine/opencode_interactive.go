@@ -683,15 +683,21 @@ func (p *adapter) runOpenCode(b binary, cwd string, payload submission) (err err
 	defer func() {
 		// Cancel local subscriptions/replies first, then abort only our native turn.
 		cancel()
-		if sessionID != "" && promptAttempted && !p.completed && !(p.runtime != nil && t.ctx.Err() != nil) {
+		stopAgent := p.stoppingAgentOnly()
+		if sessionID != "" && promptAttempted && !p.completed && (stopAgent || p.runtime == nil || t.ctx.Err() == nil) {
 			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			abortSettled = h.json(abortCtx, http.MethodPost, "/session/"+url.PathEscape(sessionID)+"/abort", nil, nil) == nil
 			abortCancel()
 		}
-		if p.runtime != nil && p.capabilities != nil {
-			// A successful ordinary turn keeps its real idle runtime visible.
-			// beginSessionRuntime retires this managed profile before the next turn;
-			// Stop during execution and the normal idle timeout still dispose it.
+		if stopAgent {
+			// Retire the native root if it did not acknowledge the abort. The
+			// session still owns its background workloads and independent MCPs.
+			if !abortSettled && !p.completed {
+				p.runtime.discardOpenCode(server)
+				t.stopErr = errors.Join(t.stopErr, owner.Close())
+			}
+		} else if p.runtime != nil && p.capabilities != nil {
+			// Rotate successful managed profiles at the next turn boundary.
 			if p.automationRunID != "" || err != nil || p.failed || !p.completed || t.ctx.Err() != nil || !server.Alive() {
 				shutdownErr := p.runtime.shutdown()
 				p.processesDrained = shutdownErr == nil

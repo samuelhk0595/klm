@@ -28,6 +28,10 @@ func (st *sqliteSessionTx) cancelConsultations(id string) ([]string, error) {
 }
 
 func (a *app) stopSQLSessionLocked(id string, origin *SpawnOrigin) (*turn, error) {
+	return a.endSQLSessionLocked(id, origin, false)
+}
+
+func (a *app) endSQLSessionLocked(id string, origin *SpawnOrigin, dispose bool) (*turn, error) {
 	var automation *AutomationRun
 	err := a.store.readSnapshot(a.ctx, func(tx *sql.Tx) error {
 		st := &sqliteSessionTx{ctx: a.ctx, tx: tx}
@@ -47,8 +51,7 @@ func (a *app) stopSQLSessionLocked(id string, origin *SpawnOrigin) (*turn, error
 	a.stopVersions[id]++
 	t := a.runs[id]
 	if t != nil {
-		t.restartMessageID = ""
-		t.cancel()
+		t.requestStopLocked(dispose || automation != nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -91,7 +94,7 @@ func (a *app) stopSQLSessionLocked(id string, origin *SpawnOrigin) (*turn, error
 			}
 		}
 	}
-	if t == nil && (a.runtimes[id] != nil || automation != nil) {
+	if t == nil && (dispose && a.runtimes[id] != nil || automation != nil) {
 		turnCtx, stop := context.WithCancel(a.ctx)
 		stop()
 		t = &turn{ctx: turnCtx, cancel: stop, done: make(chan struct{})}

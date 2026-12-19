@@ -33,11 +33,13 @@ func (a *app) runnerCapabilities(w http.ResponseWriter, r *http.Request) {
 		"question_kinds": []string{"question", "permission", "elicitation"},
 		"extensions": map[string]bool{
 			"session_analysis": true, "runner_evidence": true, "analysis_helpers": true,
+			"project_git_fetch":                 true,
 			"project_onboarding":                true,
 			"immutable_participant_preparation": true, "linked_worktree_binding": false,
 			"initial_cwd_workspace": true,
 			"worker_input_lookup":   true, "resume_drained": true,
 			"interrupted_work_resume":         true,
+			"missing_member_result_resume":    true,
 			"interrupted_conversation_resume": true,
 			"instance_cancellation_fence":     true, "cold_process_reconciliation": true,
 		},

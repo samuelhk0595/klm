@@ -23,6 +23,7 @@ type sessionRuntime struct {
 	interactive       *runtimeInteractive
 	openCode          *openCodeServer
 	openCodeKey       string
+	idleMCP           map[string]*mcpLiveConnection
 	cancel            context.CancelFunc
 	closed            bool
 	turnActive        bool
@@ -47,10 +48,24 @@ type runtimeInteractive struct {
 
 type runtimeShutdown struct {
 	group            *runtimeProcessGroup
+	idleMCP          map[string]*mcpLiveConnection
 	bridge           *linkedBridge
 	interactive      *runtimeInteractive
 	openCode         *openCodeServer
 	projectGitLeases map[string]runtimeGitLease
+}
+
+// Keep the cancelled turn's reservation until its exact runtime has drained,
+// including Close during preparation, before an adapter has claimed it.
+func (a *app) disposeTurnRuntimeLocked(id string, t *turn, r *sessionRuntime) {
+	if r == nil {
+		r = a.runtimes[id]
+	}
+	if r != nil {
+		a.mu.Unlock()
+		t.stopErr = errors.Join(t.stopErr, r.shutdown())
+		a.mu.Lock()
+	}
 }
 
 func (a *app) beginSessionRuntime(id string) (*sessionRuntime, error) {
@@ -430,7 +445,7 @@ func (r *sessionRuntime) expire(ctx context.Context) {
 		if closed || group == nil {
 			return
 		}
-		if group.HasWorkload() {
+		if group.HasWorkload() || r.hasMCPWorkload() {
 			idleSince = time.Time{}
 		} else if idleSince.IsZero() {
 			idleSince = time.Now()
@@ -493,7 +508,11 @@ func (r *sessionRuntime) shutdown() error {
 
 func (r *sessionRuntime) detachLocked() runtimeShutdown {
 	r.shutdownDone = make(chan struct{})
-	resources := runtimeShutdown{group: r.group, bridge: r.bridge, interactive: r.interactive, openCode: r.openCode, projectGitLeases: r.projectGitLeases}
+	resources := runtimeShutdown{
+		group: r.group, bridge: r.bridge, interactive: r.interactive, openCode: r.openCode,
+		projectGitLeases: r.projectGitLeases, idleMCP: r.idleMCP,
+	}
+	r.idleMCP = nil
 	r.group, r.bridge, r.interactive, r.openCode = nil, nil, nil, nil
 	r.projectGitLeases = nil
 	r.openCodeKey = ""
@@ -507,6 +526,9 @@ func closeRuntimeResources(resources runtimeShutdown) error {
 	var err error
 	if resources.group != nil {
 		err = resources.group.Close()
+	}
+	for _, live := range resources.idleMCP {
+		err = errors.Join(err, live.close())
 	}
 	if resources.interactive != nil {
 		err = errors.Join(err, closeRuntimeInteractive(resources.interactive))

@@ -583,7 +583,7 @@ turn. Creation acceptance is not work completion and creates no subscription.
 The general agent can Stop project main/side chats, remove an exact unsent queue
 item, apply its existing Send now control, archive/restore normal top-level chats,
 and reply to an exact pending permission through its owning conversation, including
-projected graph requests. Stop pauses unsent input and cancels owned chat processes,
+projected graph requests. Stop pauses unsent input and cancels the active agent turn,
 not an independent graph. Uncertain native delivery requires the user's explicit
 retry choice and may duplicate delivery. Archive/restore is metadata and preserves
 runtime state; restoring under an archived topic requires the user to restore that
@@ -848,11 +848,21 @@ Registration saves non-secret configuration without starting the server, discove
 tools or changing selections. Credentials, OAuth and **Test connection** remain in
 Settings → Library.
 
+Saving a connection in Settings → Library automatically discovers tools once
+credentials are available, including after OAuth authorization. This can start a
+local stdio server when a fixed working directory is configured. Execution-relative
+stdio connections require a fixed directory for Library discovery. A failed probe
+leaves the connection saved and can be retried with **Test connection**. Discovery
+does not select tools.
+
 The status-row Library button replaces the reference skill/MCP counts and opens
 the selection for its actual composer conversation, including overlays and Focus.
 Side conversations expose Library in Session options without status-row counts.
 Selections are positive lists of skill IDs, connection IDs and explicit known tool
-names; selecting a connection also permits its resource discovery/read tools.
+names. Checking a connection initially selects all tools in its current catalog.
+Users can deselect individual tools or clear all tools. Reopening or refreshing
+the Library preserves those choices and does not add newly discovered tools.
+Selecting a connection also permits its resource discovery/read tools.
 Selection edits take effect on the next complete engine turn. Steering retains the
 current snapshot; Send now's replacement uses the latest selection after confirmed
 shutdown. New side/spawned conversations copy the originator's applied external
@@ -904,8 +914,8 @@ retains its idle server; Codex releases its exited app-server but retains the ow
 process container and unbound gateway. Before the next turn captures its selection,
 only the managed harness/profile and gateways are retired. The session process
 container and its workloads (including browsers and development servers) survive
-ordinary turn boundaries. Stop during an active turn and the existing 40-minute
-timeout with no remaining workload retire the runtime. Graph nodes retain their
+ordinary turn boundaries. **Close session** and the existing 40-minute timeout
+with no remaining workload retire the runtime. Graph nodes retain their
 immediate shutdown rules. Automation turns retire their owned runtime at settlement
 to establish drainage instead of confusing an idle OpenCode server with unfinished
 work. Native Pi delegation also retires its complete process domain when the parent
@@ -940,9 +950,15 @@ Tools, resources and form/HTTPS-URL elicitation are implemented;
 Prompts, Sampling, legacy HTTP+SSE and resource subscriptions are not enabled.
 Elicitation uses correlated pending questions with Accept/Decline/Cancel and is
 never answered by YOLO or general-agent question tools. Local MCP processes have
-their own owned lifetime and Stop cleanup; this is not a filesystem/network sandbox.
+their own owned lifetime and session cleanup; this is not a filesystem/network sandbox.
 Gateway workers participate in graph sealing/drainage. Lost transport remains
 uncertain and calls are not automatically repeated.
+
+An interactive session can keep a local stdio MCP server and its browser open
+between successful turns. The next turn rechecks the server configuration and
+refreshes the allowed tools. **Stop** interrupts the agent while preserving local
+MCP servers and browsers. Runtime disposal or dropping the connection from the
+next turn closes the session's retained server and its processes.
 
 OAuth supports discovery, public dynamic registration or a configured client ID,
 Authorization Code/PKCE, Windows DPAPI or Linux headless AES-256-GCM credential protection, serialized
@@ -1275,11 +1291,12 @@ failure, and engine restart pause unsent inputs; uncertain native delivery requi
 manual recovery and is never automatically replayed. Unsent inputs can be removed;
 Send now can select a pending input for interruption/replacement. Explicit API
 `queue` mode and agent-authored `session_send` retain end-of-task FIFO behavior.
-Stopping a chat cancels its turn and terminates its owned process container,
-including native subagents and local tool subprocesses, without waiting for a
-permission reply or a successful native abort. The stopped runtime is discarded;
-the replacement resumes the stored native conversation in a new runtime.
-Runtime behavior across the three harnesses awaits human validation.
+In an interactive chat, **Stop** cancels the agent turn and pending requests while
+preserving the session's local MCP servers and background workloads. The sidebar's
+right-click or three-dot menu offers **Close session** to stop the agent and release
+the harness, gateways, owned MCP servers and their descendants even when idle.
+The conversation stays in the sidebar with its history and settings. The next
+message starts a fresh runtime. Independent graph runs have their own lifetime.
 
 ## Linked Side Agent Conversation
 
@@ -1450,8 +1467,9 @@ and require effort only when supported by the model. Their prompts live in TOML.
 Graph creation starts with a name and optional description. Save persists the graph
 definition; node positions autosave on drag release to a separate layout file, even
 before the draft's first Save. A layout alone is not a catalog graph. Saved graphs
-can be reopened, edited, enabled/disabled and deleted. Agent references are preserved
-when agents are renamed; referenced agents cannot be deleted or disabled.
+can be reopened, edited, enabled/disabled and deleted. An agent's identifier is fixed
+at creation. Changing its display name preserves its identifier, local filename and
+graph references; referenced agents cannot be deleted or disabled.
 
 The graph editor exposes cursor-following connection points around node borders.
 Dragging freezes the origin; dropping on a valid destination or within 50 CSS pixels

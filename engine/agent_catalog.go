@@ -170,10 +170,6 @@ func (scan *agentCatalogScan) addLocal(p Project, id string, data []byte) error 
 			}
 		}
 	}
-	if parseErr == nil && authoringSlug(doc.Name) != id {
-		parseErr = errors.New("Agent name and filename identifier differ.")
-		scan.Complete = false
-	}
 	if parseErr == nil {
 		parseErr = validateAgentDefinition(&doc.AgentDefinition)
 	}
@@ -348,7 +344,7 @@ func (a *app) scanAgentCatalogLocked(ctx context.Context, projectID string) (*ag
 		return nil, agentProblem(404, "project_unavailable", "projectId", "Project not found.")
 	}
 	for _, global := range globals {
-		if !validAgentSourceUID(global.ID) || !validAuthoringID(global.Slug) || authoringSlug(global.Definition.Name) != global.Slug {
+		if !validAgentSourceUID(global.ID) || !validAuthoringID(global.Slug) {
 			return nil, errors.New("Invalid persisted global agent identity.")
 		}
 		encoded, _ := json.Marshal(global)

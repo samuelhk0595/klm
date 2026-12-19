@@ -15,6 +15,7 @@ func (a *app) runnerRoutes(mux *http.ServeMux) {
 	a.runnerEvidenceRoutes(mux)
 	a.runnerProjectOnboardingRoutes(mux, projectGitIdentityVerifierForBuild())
 	mux.HandleFunc("GET /api/runner/capabilities", a.runnerCapabilities)
+	mux.HandleFunc("POST /api/runner/projects/{projectId}/git-fetch", a.runnerGitFetchHTTP)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-fields", a.runnerIssueFieldsHTTP)
 	mux.HandleFunc("GET /api/runner/projects/{projectId}/issue-field-organizations", a.runnerIssueFieldsHTTP)
 	mux.HandleFunc("POST /api/runner/connections", a.runnerConnect)
@@ -635,6 +636,9 @@ func (a *app) runnerInputHTTP(w http.ResponseWriter, r *http.Request) {
 		sqlHTTPError(w, err)
 		return
 	}
+	// prepareMentions supplies attachment context only. Both live steering and
+	// deferred delivery must include the attributed message itself.
+	prepared.Text = input.Text
 	input.prepared = &prepared
 	encoded, _ := json.Marshal(input)
 	a.mu.Lock()

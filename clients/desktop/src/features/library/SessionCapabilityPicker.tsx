@@ -2,20 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, BookOpen, Check, ChevronRight, LockKeyhole, Plug, RefreshCw, Search } from 'lucide-react';
 import { Button, IconButton } from '../../design-system/Button';
 import { Input } from '../../design-system/Input';
-import { getLibrary, type CapabilitySelection, type LibraryInventory, type MCPConnection, type MCPSelection, type SkillEntry } from './api';
+import { getLibrary, selectKnownTools, type CapabilitySelection, type LibraryInventory, type MCPConnection, type MCPSelection, type SkillEntry } from './api';
 import { LibrarySkillsPaging } from './LibrarySkillsPaging';
+import './session-library.css';
 
 type Category = 'skills' | 'connections';
 type PickerEntry = { id: string; name: string; description: string; missing?: boolean; skill?: SkillEntry; connection?: MCPConnection };
 
-export function SessionCapabilityPicker({ value, onChange, harness, general, disabled }: {
-  value: CapabilitySelection; onChange: (value: CapabilitySelection) => void; harness: string; general: boolean; disabled: boolean;
+export function SessionCapabilityPicker({ value, onChange, harness, general, disabled, agentCategory }: {
+  value: CapabilitySelection; onChange: (value: CapabilitySelection) => void; harness?: string; general: boolean; disabled: boolean;
+  agentCategory?: Category;
 }) {
   const [inventory, setInventory] = useState<LibraryInventory>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [category, setCategory] = useState<Category>('skills');
+  const [sessionCategory, setCategory] = useState<Category>('skills');
+  const category = agentCategory ?? sessionCategory;
+  const target = agentCategory ? 'agent' : 'session';
   const [query, setQuery] = useState('');
   const [remoteQuery, setRemoteQuery] = useState('');
   useEffect(() => { const timer = setTimeout(() => setRemoteQuery(query), 200); return () => clearTimeout(timer); }, [query]);
@@ -46,13 +50,14 @@ export function SessionCapabilityPicker({ value, onChange, harness, general, dis
   const search = query.trim().toLowerCase();
   const visible = entries.filter(entry => (!selectedOnly || isSelected(entry.id)) && (!search || `${entry.name} ${entry.id} ${entry.description} ${entry.connection?.catalog?.tools.map(tool => `${tool.name} ${tool.description || ''}`).join(' ') || ''}`.toLowerCase().includes(search)));
   const inspected = entries.find(entry => entry.id === activeId) || visible[0];
-  const unavailable = inventory && !inventory.harnesses[harness]?.managed;
+  const unavailable = inventory && harness && !inventory.harnesses[harness]?.managed;
 
   function changeCategory(next: Category) { setCategory(next); setQuery(''); setActiveId(null); setShowDetail(false); }
   function toggle(entry: PickerEntry, checked: boolean) {
     if (disabled) return;
     if (category === 'skills') onChange({ ...value, skills: checked ? [...value.skills, entry.id] : value.skills.filter(id => id !== entry.id) });
-    else onChange({ ...value, mcpConnections: checked ? [...value.mcpConnections, { connectionId: entry.id, tools: [] }] : value.mcpConnections.filter(connection => connection.connectionId !== entry.id) });
+    else if (!checked) onChange({ ...value, mcpConnections: value.mcpConnections.filter(connection => connection.connectionId !== entry.id) });
+    else if (entry.connection) onChange({ ...value, mcpConnections: [...value.mcpConnections, selectKnownTools(entry.connection)] });
   }
   function inspect(id: string) {
     setActiveId(id); setShowDetail(true);
@@ -68,20 +73,24 @@ export function SessionCapabilityPicker({ value, onChange, harness, general, dis
   function clearFilters() { setQuery(''); setSelectedOnly(false); setActiveId(null); }
   const canSelect = (entry: PickerEntry) => isSelected(entry.id) || !entry.missing && (category !== 'skills' || entry.skill?.valid);
 
+  const refresh = <IconButton label="Refresh Library" disabled={loading || disabled} onClick={() => setAttempt(n => n + 1)}><RefreshCw /></IconButton>;
   return <div ref={root} className={`session-capability-picker${showDetail && inspected ? ' is-inspecting' : ''}`}>
-    <div className="session-picker-navigation">
+    {!agentCategory && <div className="session-picker-navigation">
       <nav className="session-picker-categories" aria-label="Library categories">
         <button type="button" aria-current={category === 'skills' ? 'page' : undefined} onClick={() => changeCategory('skills')}><BookOpen aria-hidden="true" />Skills<span>{inventory ? skills.length : '…'}</span></button>
         <button type="button" aria-current={category === 'connections' ? 'page' : undefined} onClick={() => changeCategory('connections')}><Plug aria-hidden="true" />MCP connections<span>{inventory ? connections.length : '…'}</span></button>
       </nav>
-      <IconButton label="Refresh Library" disabled={loading || disabled} onClick={() => setAttempt(n => n + 1)}><RefreshCw /></IconButton>
-    </div>
+      {refresh}
+    </div>}
     {unavailable && <div className="session-picker-warning" role="status"><AlertCircle aria-hidden="true" /><p>External Library selections are unavailable for this harness. Native inventory is unknown.</p></div>}
     {error && <div className="session-picker-warning" role="alert"><AlertCircle aria-hidden="true" /><p>{error}{inventory ? ' Showing the last loaded catalog.' : ''}</p><Button size="sm" disabled={loading} onClick={() => setAttempt(n => n + 1)}>Retry</Button></div>}
     <div className="session-picker-workspace">
       <div className="session-picker-browser">
         <div className="session-picker-filters">
-          <div className="session-picker-search"><Search aria-hidden="true" /><Input type="search" aria-label={`Search ${category === 'skills' ? 'skills' : 'MCP connections'}`} placeholder={category === 'skills' ? 'Search skills' : 'Search connections or tools'} value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); setShowDetail(false); }} /></div>
+          <div className="session-picker-search-row">
+            <div className="session-picker-search"><Search aria-hidden="true" /><Input type="search" aria-label={`Search ${category === 'skills' ? 'skills' : 'MCP connections'}`} placeholder={category === 'skills' ? 'Search skills' : 'Search connections or tools'} value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); setShowDetail(false); }} /></div>
+            {agentCategory && refresh}
+          </div>
           <div className="session-picker-filter-row"><span aria-live="polite">{loading ? 'Loading…' : `${visible.length} ${visible.length === 1 ? 'item' : 'items'}`}</span><Button variant="ghost" size="sm" aria-pressed={selectedOnly} onClick={() => { setSelectedOnly(!selectedOnly); setActiveId(null); }}><Check aria-hidden="true" />Selected only</Button></div>
         </div>
         <div className="session-picker-list" aria-label={category === 'skills' ? 'Skills' : 'MCP connections'}>
@@ -105,18 +114,19 @@ export function SessionCapabilityPicker({ value, onChange, harness, general, dis
           <Button variant="ghost" size="sm" className="session-picker-back" onClick={backToList}><ArrowLeft aria-hidden="true" />All {category === 'skills' ? 'skills' : 'connections'}</Button>
           <div className="session-picker-detail-heading"><span className="session-picker-detail-icon" aria-hidden="true">{category === 'skills' ? <BookOpen /> : <Plug />}</span><h3 tabIndex={-1}>{inspected.name}</h3></div>
           {category === 'skills' ? <>
-            <label className="session-picker-selection"><input type="checkbox" checked={isSelected(inspected.id)} disabled={disabled || !canSelect(inspected)} onChange={event => toggle(inspected, event.target.checked)} /><span>Include in this session</span></label>
+            <label className="session-picker-selection"><input type="checkbox" checked={isSelected(inspected.id)} disabled={disabled || !canSelect(inspected)} onChange={event => toggle(inspected, event.target.checked)} /><span>Include in this {target}</span></label>
             {inspected.missing ? <div className="session-picker-warning"><AlertCircle aria-hidden="true" /><p>This skill is missing from the Library. Remove it from the selection or restore it in Library settings.</p></div> : inspected.skill && !inspected.skill.valid && <div className="session-picker-warning"><AlertCircle aria-hidden="true" /><p>{inspected.skill.error || 'This skill is invalid. Fix it in Library settings before selecting it.'}</p></div>}
             <div className="session-picker-description"><h4>Description</h4><p>{inspected.description || 'No description provided.'}</p></div>
             {inspected.name !== inspected.id && <dl className="session-picker-metadata"><dt>Skill ID</dt><dd>{inspected.id}</dd></dl>}
-          </> : <ConnectionTools key={inspected.id} entry={inspected} selected={value.mcpConnections.find(connection => connection.connectionId === inspected.id)} disabled={disabled} onToggle={checked => toggle(inspected, checked)} onChange={tools => onChange({ ...value, mcpConnections: value.mcpConnections.map(connection => connection.connectionId === inspected.id ? { ...connection, tools } : connection) })} />}
+          </> : <ConnectionTools key={inspected.id} target={target} entry={inspected} selected={value.mcpConnections.find(connection => connection.connectionId === inspected.id)} disabled={disabled} onToggle={checked => toggle(inspected, checked)} onChange={tools => onChange({ ...value, mcpConnections: value.mcpConnections.map(connection => connection.connectionId === inspected.id ? { ...connection, tools } : connection) })} />}
         </> : <div className="session-picker-empty session-picker-detail-empty"><span aria-hidden="true">{category === 'skills' ? <BookOpen /> : <Plug />}</span><h3>{category === 'skills' ? 'Skill details' : 'Connection details'}</h3><p>Select an item to inspect {category === 'skills' ? 'its description.' : 'its tools and resources.'}</p></div>}
       </section>
     </div>
   </div>;
 }
 
-function ConnectionTools({ entry, selected, disabled, onToggle, onChange }: {
+function ConnectionTools({ entry, selected, disabled, onToggle, onChange, target }: {
+  target: 'agent' | 'session';
   entry: PickerEntry; selected?: MCPSelection; disabled: boolean; onToggle: (checked: boolean) => void; onChange: (tools: string[]) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -128,7 +138,7 @@ function ConnectionTools({ entry, selected, disabled, onToggle, onChange }: {
   const visible = tools.filter(tool => `${tool.name} ${tool.description || ''}`.toLowerCase().includes(search));
   const allKnownSelected = knownTools.length > 0 && knownTools.every(tool => selected?.tools.includes(tool.name));
   return <>
-    <label className="session-picker-selection"><input type="checkbox" checked={!!selected} disabled={disabled || !!entry.missing && !selected} onChange={event => onToggle(event.target.checked)} /><span>Include in this session</span></label>
+    <label className="session-picker-selection"><input type="checkbox" checked={!!selected} disabled={disabled || !!entry.missing && !selected} onChange={event => onToggle(event.target.checked)} /><span>Include in this {target}</span></label>
     {entry.missing && <div className="session-picker-warning"><AlertCircle aria-hidden="true" /><p>This connection is missing from the Library. Remove it from the selection or restore it in Library settings.</p></div>}
     {connection?.lastTestError && <div className="session-picker-warning"><AlertCircle aria-hidden="true" /><p>{connection.lastTestError}</p></div>}
     {connection?.catalog?.resources && <div className="session-picker-resource"><BookOpen aria-hidden="true" /><div><strong>Resources {selected ? 'included' : 'available'}</strong><p>Resource discovery and reading are included when this connection is selected.</p></div></div>}
@@ -145,6 +155,6 @@ function ConnectionTools({ entry, selected, disabled, onToggle, onChange }: {
       {!visible.length && <div className="session-picker-empty"><h3>No matching tools</h3><Button size="sm" onClick={() => setQuery('')}>Clear search</Button></div>}
     </>}
     {!!connection?.catalog && !tools.length && <p className="session-picker-hint">No tools in this catalog.</p>}
-    {selected && selected.tools.length === 0 && knownTools.length > 0 && <p className="session-picker-hint">No tools selected. This connection’s tools will not be available to the session.</p>}
+    {selected && selected.tools.length === 0 && knownTools.length > 0 && <p className="session-picker-hint">No tools selected. This connection’s tools will not be available to the {target}.</p>}
   </>;
 }

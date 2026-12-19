@@ -683,7 +683,7 @@ func sqlRouteAvailable(pattern string) bool {
 		return true
 	case "PATCH /api/sessions/{id}/settings":
 		return true
-	case "POST /api/sessions/{id}/messages", "POST /api/sessions/{id}/stop", "POST /api/sessions/{id}/queue/{messageID}/send", "DELETE /api/sessions/{id}/queue/{messageID}", "POST /api/sessions/{id}/permissions/{permissionID}", "POST /api/sessions/{id}/questions/{questionID}/reply", "PATCH /api/sessions/{id}/permissions":
+	case "POST /api/sessions/{id}/close", "POST /api/sessions/{id}/messages", "POST /api/sessions/{id}/stop", "POST /api/sessions/{id}/queue/{messageID}/send", "DELETE /api/sessions/{id}/queue/{messageID}", "POST /api/sessions/{id}/permissions/{permissionID}", "POST /api/sessions/{id}/questions/{questionID}/reply", "PATCH /api/sessions/{id}/permissions":
 		return true
 	case "POST /api/library/recover":
 		return true

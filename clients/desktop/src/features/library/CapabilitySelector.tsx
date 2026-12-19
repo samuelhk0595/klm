@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button } from '../../design-system/Button';
 import { Input } from '../../design-system/Input';
 import { Toggle } from '../../design-system/Toggle';
-import { getLibrary, selectionOf, type CapabilitySelection, type LibraryInventory } from './api';
+import { getLibrary, selectKnownTools, selectionOf, type CapabilitySelection, type LibraryInventory } from './api';
 import './library.css';
 import { LibrarySkillsPaging } from './LibrarySkillsPaging';
 
@@ -45,7 +45,7 @@ export function CapabilitySelector({ value, onChange, harness, general = false, 
         const tools = connection.catalog?.tools ?? [];
         const missing = selected?.tools.filter(name => !tools.some(t => t.name === name)) ?? [];
         return <div className="library-selection-row" key={connection.id}>
-          <Toggle label={connection.name} checked={!!selected} disabled={disabled} onCheckedChange={checked => onChange({ ...selection, mcpConnections: checked ? [...selection.mcpConnections, { connectionId: connection.id, tools: [] }] : selection.mcpConnections.filter(c => c.connectionId !== connection.id) })} />
+          <Toggle label={connection.name} checked={!!selected} disabled={disabled} onCheckedChange={checked => onChange({ ...selection, mcpConnections: checked ? [...selection.mcpConnections, selectKnownTools(connection)] : selection.mcpConnections.filter(c => c.connectionId !== connection.id) })} />
           {connection.lastTestError && <p className="form-error">{connection.lastTestError}</p>}
           {selected && <details open><summary>{selected.tools.length} tools selected{connection.catalog?.resources ? ' · Resources enabled' : ''}</summary>
             <div className="library-tool-actions"><Button size="sm" disabled={disabled || !tools.length} onClick={() => changeTools([...new Set([...tools.map(t => t.name), ...missing])])}>Select known tools</Button><Button size="sm" disabled={disabled} onClick={() => changeTools([])}>Clear tools</Button></div>

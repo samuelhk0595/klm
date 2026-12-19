@@ -25,6 +25,17 @@ fn open_focus(app: tauri::AppHandle, server: tauri::State<'_, web::WebServer>) -
 }
 
 #[tauri::command]
+fn open_project_in_vscode(app: tauri::AppHandle, folder: String) -> Result<(), String> {
+    let path = std::path::Path::new(&folder);
+    let uri = url::Url::from_file_path(path).map_err(|_| "Invalid project folder.")?;
+    if uri.host_str().is_some() || !path.is_dir() {
+        return Err("Local project folder is unavailable.".into());
+    }
+    let target = format!("vscode://file{}", uri.path());
+    app.opener().open_url(target, None::<&str>).map_err(|_| "Could not open VS Code.".into())
+}
+
+#[tauri::command]
 fn open_content_download(app: tauri::AppHandle, url: String) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|_| "Invalid download URL.")?;
     let token = parsed.path().rsplit_once("/api/content-downloads/").map(|(_, token)| token).unwrap_or("");
@@ -45,7 +56,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_window(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![open_focus, open_content_download, client_auth::client_credential_get, client_auth::client_credential_set, client_auth::client_credential_delete, draft_storage::draft_read, draft_storage::draft_write, draft_storage::draft_delete])
+        .invoke_handler(tauri::generate_handler![open_focus, open_project_in_vscode, open_content_download, client_auth::client_credential_get, client_auth::client_credential_set, client_auth::client_credential_delete, draft_storage::draft_read, draft_storage::draft_write, draft_storage::draft_delete])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;

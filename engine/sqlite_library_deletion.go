@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 )
 
@@ -62,7 +61,7 @@ func (st *sqliteSessionTx) libraryReferenceHash(kind, id string, visit func(Libr
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return "", err
 	}
-	rows, err = st.tx.QueryContext(st.ctx, `SELECT id,digest FROM data_projects ORDER BY id`)
+	rows, err = st.tx.QueryContext(st.ctx, `SELECT id,digest FROM data_projects WHERE x_removed<>'true' ORDER BY id`)
 	if err != nil {
 		return "", err
 	}
@@ -143,7 +142,12 @@ func (a *app) prepareSQLLibraryDeletion(ctx context.Context, kind, id string, of
 	_ = encoder.Encode(plan.stateRevision)
 	after := ""
 	for {
-		ids, err := sqliteQueryIDs(ctx, a.store.readers, `SELECT id FROM data_projects WHERE id>? ORDER BY id LIMIT 100`, after)
+		ids, err := sqliteQueryIDs(
+			ctx,
+			a.store.readers,
+			`SELECT id FROM data_projects WHERE x_removed<>'true' AND id>? ORDER BY id LIMIT 100`,
+			after,
+		)
 		if err != nil {
 			return plan, err
 		}
@@ -155,12 +159,12 @@ func (a *app) prepareSQLLibraryDeletion(ctx context.Context, kind, id string, of
 			if err != nil {
 				return plan, err
 			}
-			catalog, err := loadAuthoring(p)
-			if err != nil || len(catalog.Errors) > 0 {
-				return plan, fmt.Errorf("Cannot inspect agent references in project %s; restore access and resolve authoring errors before deleting.", p.Name)
+			agents, err := libraryAgents(p)
+			if err != nil {
+				return plan, err
 			}
 			change := LibraryAuthoringChange{Project: p, Expected: map[string]string{}, Writes: map[string][]byte{}}
-			for _, agent := range catalog.Agents {
+			for _, agent := range agents {
 				selection := CapabilitySelection{Skills: agent.Skills, MCPConnections: agent.MCPConnections}
 				if !selectionReferences(selection, kind, plan.change.ItemID) {
 					continue

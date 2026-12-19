@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +42,11 @@ func (e *mcpNotSentError) Unwrap() error { return e.cause }
 
 type mcpLiveConnection struct {
 	catalogChanged atomic.Bool
+	adapter        atomic.Pointer[adapter]
+	reusable       atomic.Bool
+	revision       string
+	credentialID   string
+	cwd            string
 	session        *mcp.ClientSession
 	owner          *ownedProcess
 	cmd            *exec.Cmd
@@ -55,6 +61,7 @@ func (c *mcpLiveConnection) close() error {
 		return nil
 	}
 	c.once.Do(func() {
+		c.adapter.Store(nil)
 		if c.stop != nil {
 			c.stop()
 		}
@@ -220,16 +227,18 @@ func (b *mcpHTTPBody) Close() error {
 }
 
 func (a *app) connectMCP(ctx context.Context, c MCPConnectionSnapshot, cwd string, p *adapter) (*mcpLiveConnection, error) {
-	live := &mcpLiveConnection{}
+	live := &mcpLiveConnection{revision: c.Revision, credentialID: c.CredentialID, cwd: cwd}
+	live.adapter.Store(p)
 	opts := &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	opts.ToolListChangedHandler = func(context.Context, *mcp.ToolListChangedRequest) { live.catalogChanged.Store(true) }
 	// Form and URL questions are always routed to a human, including under YOLO.
 	opts.Capabilities.Elicitation = &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}, URL: &mcp.URLElicitationCapabilities{}}
 	opts.ElicitationHandler = func(requestCtx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-		if p == nil {
+		current := live.adapter.Load()
+		if current == nil {
 			return &mcp.ElicitResult{Action: "cancel"}, nil
 		}
-		return p.mcpElicit(requestCtx, c, req)
+		return current.mcpElicit(requestCtx, c, req)
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "klm-engine", Version: "1.0.0"}, opts)
 	var transport mcp.Transport
@@ -252,7 +261,15 @@ func (a *app) connectMCP(ctx context.Context, c MCPConnectionSnapshot, cwd strin
 		cmd := exec.Command(resolved, c.Config.Args...)
 		cmd.Dir = cwd
 		// Inherit only the minimal OS/runtime environment, not harness auth/config.
-		for _, key := range []string{"SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC"} {
+		keys := []string{
+			"SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP",
+			"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC",
+		}
+		if runtime.GOOS == "windows" {
+			// Playwright also looks for machine-wide browsers outside LOCALAPPDATA.
+			keys = append(keys, "ProgramFiles", "ProgramFiles(x86)")
+		}
+		for _, key := range keys {
 			if value := os.Getenv(key); value != "" {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
@@ -385,7 +402,25 @@ func mcpToolName(id, original string) string {
 	return "ext_" + id[:16] + "_" + revision([]byte(original))[:24]
 }
 
-func (p *adapter) prepareMCP() error {
+func (p *adapter) prepareMCP() (resultErr error) {
+	// The idle pool is exclusive to this conversation. Anything not reclaimed
+	// by the current snapshot must also close on early exits and empty selections.
+	var idle map[string]*mcpLiveConnection
+	if p.runtime != nil {
+		idle = p.runtime.takeIdleMCP()
+		defer func() {
+			for id, live := range idle {
+				if p.stoppingAgentOnly() && p.mcp != nil {
+					p.mcp.live[id] = live
+					continue
+				}
+				if err := live.close(); err != nil {
+					p.processDrainFailed = true
+					resultErr = errors.Join(resultErr, err)
+				}
+			}
+		}()
+	}
 	if p.capabilities == nil {
 		return nil
 	}
@@ -405,21 +440,26 @@ func (p *adapter) prepareMCP() error {
 			continue
 		}
 		connectCtx, connectCancel := context.WithDeadline(ctx, minTime(startupDeadline, time.Now().Add(8*time.Second)))
-		live, err := p.app.connectMCP(connectCtx, c, p.cwd, p)
-		var catalog *MCPCatalog
-		if err == nil {
-			catalog, err = discoverMCPCatalog(connectCtx, live.session)
-			if err == nil && live.catalogChanged.Load() {
-				err = errors.New("MCP catalog changed during capture.")
-			}
-		}
-		// Stop only the startup deadline. Stdio lifetime follows the turn, not it.
+		previous := idle[c.ID]
+		delete(idle, c.ID)
+		live, catalog, err := p.openTurnMCP(connectCtx, c, previous)
+		// Transfer the startup cancellation hook to this turn until settlement.
 		if live != nil && live.stop != nil {
-			live.stop()
-			live.stop = context.AfterFunc(ctx, func() { _ = live.owner.Stop() })
+			if !live.stop() && err == nil {
+				err = context.DeadlineExceeded
+			}
+			live.stop = context.AfterFunc(ctx, func() {
+				if !p.stoppingAgentOnly() {
+					_ = live.owner.Stop()
+				}
+			})
 		}
 		connectCancel()
 		if err != nil {
+			if previous != nil && live == previous && p.stoppingAgentOnly() {
+				x.live[c.ID] = previous
+				return context.Canceled
+			}
 			if live != nil {
 				err = errors.Join(err, live.close())
 			}
@@ -537,6 +577,10 @@ func (p *adapter) capabilityWarning(message string) error {
 }
 
 func (p *adapter) closeMCP() error {
+	return p.finishMCP(false)
+}
+
+func (p *adapter) finishMCP(retain bool) error {
 	if p.mcp == nil {
 		return nil
 	}
@@ -544,12 +588,41 @@ func (p *adapter) closeMCP() error {
 	x.once.Do(func() {
 		x.mu.Lock()
 		x.closed = true
-		x.cancel()
+		retain = retain && len(x.activeCalls) == 0 && p.turn.ctx.Err() == nil
 		x.mu.Unlock()
-		for _, live := range x.live {
-			x.closeErr = errors.Join(x.closeErr, live.close())
+		stopped := p.stoppingAgentOnly()
+		idle := make(map[string]*mcpLiveConnection)
+		for id, live := range x.live {
+			live.adapter.Store(nil)
+			if live.owner != nil && (stopped || retain && live.reusable.Load()) {
+				if live.stop != nil && !live.stop() && !stopped {
+					continue
+				}
+				live.stop = nil
+				idle[id] = live
+			}
+		}
+		// Signal all remaining process owners before waiting on any one server.
+		x.cancel()
+		for id, live := range x.live {
+			if idle[id] == nil {
+				x.closeErr = errors.Join(x.closeErr, live.close())
+			}
 		}
 		x.wg.Wait()
+		// A cancelled request can still report an uncertain outcome as it drains.
+		// Preserve the server, never the request, even across a subsequent text-only turn.
+		if stopped {
+			for _, live := range idle {
+				live.reusable.Store(true)
+			}
+		}
+		if len(idle) != 0 && (stopped || x.closeErr == nil) && p.runtime.retainMCP(idle) {
+			return
+		}
+		for _, live := range idle {
+			x.closeErr = errors.Join(x.closeErr, live.close())
+		}
 	})
 	if x.closeErr != nil {
 		p.processDrainFailed = true
@@ -666,6 +739,9 @@ func (p *adapter) callExternalMCP(ctx context.Context, name string, raw json.Raw
 		runnerState = "mcp_not_sent"
 	} else if err != nil && !errors.As(err, &protocolResult) {
 		runnerState = "mcp_unknown"
+	}
+	if live.owner != nil {
+		live.reusable.Store(runnerState == "mcp_replied")
 	}
 	var retainedResult any
 	if err == nil {

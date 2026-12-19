@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react';
-import { Button } from '../../design-system/Button';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, ArrowLeft, BookOpen, ChevronRight, Plug, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Button, IconButton } from '../../design-system/Button';
 import { Input } from '../../design-system/Input';
 import { Textarea } from '../../design-system/Textarea';
 import { Select } from '../../design-system/Select';
 import { Toggle } from '../../design-system/Toggle';
 import { ENGINE_URL, request } from '../../engine';
 import { IS_DESKTOP, IS_MOBILE_HOST } from '../../platform';
-import { getLibrary, libraryPath, type DeletionPreview, type LibraryInventory, type MCPConfig, type MCPConnection } from './api';
+import { getLibrary, libraryPath, type LibraryInventory, type MCPConfig, type MCPConnection } from './api';
+import './session-library.css';
 import './library.css';
 import { LibrarySkillsPaging } from './LibrarySkillsPaging';
-import { AutoPage } from '../pagination/AutoPage';
+import { LibraryDeleteDialog, type DeletionTarget } from './LibraryDeleteDialog';
 import { bindDraftDiscard, flushDrafts, useEngineDraft } from '../drafts/draftStore';
 import { beginLocalActivity } from '../engines/localActivities';
 
@@ -19,18 +21,29 @@ type EditingConnection = Pick<MCPConnection, 'id' | 'name' | 'config' | 'revisio
 export function LibraryPanel({ onGeneralAgent }: { onGeneralAgent?: () => void }) {
   const [inventory, setInventory] = useState<LibraryInventory>();
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [activeId, setActiveId] = useState('');
+  const [inspecting, setInspecting] = useState(false);
+  const panel = useRef<HTMLElement>(null);
   const [search, setSearch] = useState('');
   const [remoteSearch, setRemoteSearch] = useState('');
   useEffect(() => { const timer = setTimeout(() => setRemoteSearch(search), 200); return () => clearTimeout(timer); }, [search]);
   const [editing, setEditingState] = useEngineDraft<EditingConnection | 'new' | undefined>('ui.libraryEditing', undefined);
   const setEditing = (value: MCPConnection | 'new' | undefined) => setEditingState(value && value !== 'new' ? { id: value.id, name: value.name, config: value.config, revision: value.revision, credentialsConfigured: value.credentialsConfigured } : value);
   const [busy, setBusy] = useState(false);
-  const [deletion, setDeletion] = useState<{ kind: string; id: string; name: string; preview: DeletionPreview }>();
+  const [deletion, setDeletion] = useState<DeletionTarget>();
   const [authorization, setAuthorization] = useEngineDraft<{ name: string; url: string } | undefined>('ui.libraryAuthorization', undefined);
+  const [category, setCategory] = useState<'skills' | 'mcp'>(editing || authorization ? 'mcp' : 'skills');
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    getLibrary(controller.signal,remoteSearch).then(value => { if (!controller.signal.aborted) setInventory(value); }, reason => { if (!controller.signal.aborted) setError(failure(reason)); });
+    setLoading(true); setLoadError('');
+    getLibrary(controller.signal, remoteSearch).then(value => {
+      if (!controller.signal.aborted) setInventory(value);
+    }, reason => {
+      if (!controller.signal.aborted) setLoadError(failure(reason));
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [attempt,remoteSearch]);
   function refresh() { setError(''); setAttempt(n => n + 1); }
@@ -39,53 +52,113 @@ export function LibraryPanel({ onGeneralAgent }: { onGeneralAgent?: () => void }
     setBusy(true); setError('');
     try { await fn(); refresh(); } catch (reason) { setError(failure(reason)); } finally { setBusy(false); finished(); }
   }
-  async function preview(kind: string, id: string, name: string) {
-    await action(async () => setDeletion({ kind, id, name, preview: await request<DeletionPreview>(`/api/library/${kind}/${encodeURIComponent(id)}/deletion?limit=25`) }));
+  function switchCategory(next: typeof category) {
+    setCategory(next); setActiveId(''); setInspecting(false); setSearch(''); setRemoteSearch(''); setError('');
   }
-  if (editing) return <ConnectionEditor key={editing === 'new' ? 'new' : editing.id} connection={editing === 'new' ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); refresh(); }} />;
-  return <section className="library-panel" aria-labelledby="library-title">
-    <div className="settings-panel-title"><h3 id="library-title">Library</h3><Button size="sm" disabled={busy} onClick={refresh}>Refresh</Button></div>
-    <Input aria-label="Search Library items" placeholder="Search Library" value={search} onChange={event => setSearch(event.target.value)} />
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {inventory?.recoveryPending && <p className="form-error">A deletion needs recovery. <Button size="sm" onClick={() => void action(() => request('/api/library/recover', 'POST', {}))}>Retry recovery</Button></p>}
-    <div className="library-heading"><h4>Skills</h4>{onGeneralAgent && <Button size="sm" onClick={onGeneralAgent}>Open KLM Agent</Button>}</div>
-    {inventory && <p className="library-root">{inventory.skillsRoot}</p>}
-    {inventory?.skills.filter(s => `${s.name} ${s.id} ${s.description}`.toLowerCase().includes(search.toLowerCase())).map(skill => <article className="library-item" key={skill.id}>
-      <div><strong>{skill.name || skill.id}</strong><p className="muted">{skill.description}</p>{skill.error && <p className="form-error">{skill.error}</p>}{skill.revision && <small title={skill.revision}>{skill.source} · {skill.revision.slice(0, 12)}</small>}</div>
-      <Button size="sm" disabled={busy} onClick={() => void preview('skills', skill.id, skill.name || skill.id)}>Usage / Delete</Button>
-    </article>)}
-    {inventory && !inventory.skills.length && <p className="muted">No user skills installed.</p>}
-    {inventory && <LibrarySkillsPaging inventory={inventory} query={remoteSearch} onPage={setInventory} />}
-    <div className="library-heading"><h4>MCP connections</h4><Button size="sm" disabled={busy} onClick={() => setEditing('new')}>Add connection</Button></div>
-    {inventory?.connections.map(connection => <article className="library-item" key={connection.id}>
-      <div><strong>{connection.name}</strong><p className="muted">{connection.config.transport === 'stdio' ? connection.config.command : connection.config.url}</p>
-        <small>{connection.catalog ? `${connection.catalog.tools.length} known tools${connection.catalog.resources ? ' · Resources' : ''}` : 'Not discovered'} · {connection.lastTestAt ? `Last test ${new Date(connection.lastTestAt).toLocaleString()}` : 'Never tested'}</small>
-        {connection.lastTestError && <p className="form-error">{connection.lastTestError}</p>}
-        {connection.config.auth !== 'none' && <p className="muted">{connection.credentialsConfigured ? 'Credentials configured' : 'Authentication required'}</p>}
-        <details><summary>Known tools</summary>{connection.catalog?.tools.map(tool => <p key={tool.name}><strong>{tool.name}</strong>{tool.description && <> · {tool.description}</>}</p>)}</details>
+  function inspect(id: string) {
+    setActiveId(id); setInspecting(true);
+    requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('.session-picker-detail h3')?.focus({ preventScroll: true }));
+  }
+  if (editing) return <ConnectionEditor key={editing === 'new' ? 'new' : editing.id} connection={editing === 'new' ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={(id, warning) => {
+    setEditing(undefined); switchCategory('mcp'); setInventory(undefined); inspect(id); refresh(); if (warning) setError(warning);
+  }} />;
+
+  const skills = category === 'skills';
+  const entries = (skills ? inventory?.skills : inventory?.connections) ?? [];
+  const item = entries.find(entry => entry.id === activeId) ?? entries[0];
+  const connection = item && 'config' in item ? item : undefined;
+  const pending = loading || search !== remoteSearch;
+  const disabled = busy || pending || !!loadError;
+  const empty = search ? 'No matches' : skills ? 'No skills installed' : 'No MCP connections';
+  const Icon = skills ? BookOpen : Plug;
+  return <section ref={panel} className={`library-panel session-library-dialog session-capability-picker${inspecting && item ? ' is-inspecting' : ''}`} aria-label="Library">
+    <div className="session-picker-navigation">
+      <nav className="session-picker-categories" aria-label="Library categories">
+        <button type="button" aria-current={skills ? 'page' : undefined} onClick={() => switchCategory('skills')}><BookOpen aria-hidden="true" />Skills<span>{inventory ? `${inventory.skills.length}${inventory.skillsHasMore ? '+' : ''}` : '…'}</span></button>
+        <button type="button" aria-current={!skills ? 'page' : undefined} onClick={() => switchCategory('mcp')}><Plug aria-hidden="true" />MCP connections<span>{inventory?.connections.length ?? '…'}</span></button>
+      </nav>
+      <IconButton label="Refresh Library" disabled={busy || loading} onClick={refresh}><RefreshCw /></IconButton>
+    </div>
+    {(error || loadError) && <div className="session-picker-warning" role="alert"><AlertCircle aria-hidden="true" /><p>{error || loadError}</p><Button size="sm" disabled={busy || loading} onClick={refresh}>Refresh</Button></div>}
+    {inventory?.recoveryPending && <div className="session-picker-warning"><p>A deletion needs recovery.</p><Button size="sm" disabled={busy} onClick={() => void action(() => request('/api/library/recover', 'POST', {}))}>Retry recovery</Button></div>}
+    {authorization && <div className="library-authorization"><strong>Authenticate {authorization.name}</strong><a href={authorization.url} target={IS_MOBILE_HOST ? '_self' : '_blank'} rel="noreferrer">Open authorization page</a><Button size="sm" onClick={() => { setAuthorization(undefined); refresh(); }}>Done / Refresh</Button></div>}
+    <div className="session-picker-workspace">
+      <div className="session-picker-browser">
+        <div className="session-picker-filters">
+          <div className="session-picker-search"><Search aria-hidden="true" /><Input type="search" aria-label={skills ? 'Search skills' : 'Search MCP connections'} placeholder={skills ? 'Search skills' : 'Search connections or tools'} value={search} onChange={event => { setSearch(event.target.value); setActiveId(''); setInspecting(false); }} /></div>
+          {skills ? onGeneralAgent && <Button size="sm" onClick={onGeneralAgent}>Open KLM Agent</Button> : <Button size="sm" variant="primary" disabled={busy || inventory?.recoveryPending} onClick={() => setEditing('new')}><Plus />Add connection</Button>}
+        </div>
+        <div className="session-picker-list" key={`${category}/${remoteSearch}`} aria-busy={pending}>
+          {pending ? <div className="session-picker-loading" role="status">Loading…</div> : !entries.length ? <div className="session-picker-empty"><Icon aria-hidden="true" /><h3>{loadError ? 'Library unavailable' : empty}</h3></div> : entries.map(entry => {
+            const issue = 'config' in entry ? entry.lastTestError : entry.error;
+            const summary = 'config' in entry ? `${entry.config.transport === 'stdio' ? 'Stdio' : 'HTTP'} · ${entry.catalog ? `${entry.catalog.tools.length} tools` : 'Not discovered'}` : entry.description;
+            return <div key={entry.id} className={`session-picker-row${item?.id === entry.id ? ' is-inspected' : ''}`}>
+              <button type="button" className="session-picker-row-open" aria-current={item?.id === entry.id || undefined} onClick={() => inspect(entry.id)}>
+                <span><strong>{entry.name || entry.id}</strong><small>{summary || entry.id}</small></span>
+                {issue && <AlertCircle className="session-picker-issue-icon" aria-label="Warning" />}<ChevronRight aria-hidden="true" />
+              </button>
+            </div>;
+          })}
+          {!pending && skills && inventory && <LibrarySkillsPaging inventory={inventory} query={remoteSearch} onPage={setInventory} />}
+        </div>
+        {skills && inventory && <div className="session-picker-system"><span>{inventory.skillsRoot}</span></div>}
       </div>
-      <div className="library-item-actions"><Button size="sm" disabled={busy} onClick={() => setEditing(connection)}>Edit</Button><Button size="sm" disabled={busy} onClick={() => void action(() => request(`${libraryPath(connection.id)}/test`, 'POST', {}))}>Test connection</Button>
-        {connection.config.auth === 'oauth' && <Button size="sm" disabled={busy} onClick={() => void action(async () => { const result = await request<{ authorizationUrl: string }>(`${libraryPath(connection.id)}/oauth`, 'POST', IS_DESKTOP ? {} : { returnUrl: `${window.location.origin}${window.location.pathname}?klm-library=1` }); setAuthorization({ name: connection.name, url: result.authorizationUrl }); })}>Authenticate</Button>}
-        {connection.credentialsConfigured && <Button size="sm" disabled={busy} onClick={() => void action(() => request(`${libraryPath(connection.id)}/disconnect`, 'POST', {}))}>Disconnect</Button>}
-        <Button size="sm" disabled={busy} onClick={() => void preview('mcp', connection.id, connection.name)}>Usage / Delete</Button>
-      </div>
-    </article>)}
-    {inventory && !inventory.connections.length && <p className="muted">No MCP connections.</p>}
-    {authorization && <div className="library-confirmation"><strong>Authenticate {authorization.name}</strong><p><a href={authorization.url} target={IS_MOBILE_HOST ? '_self' : '_blank'} rel="noreferrer">Open authorization page</a></p><Button size="sm" onClick={() => { setAuthorization(undefined); refresh(); }}>Done / Refresh</Button></div>}
-    {deletion && <div className="library-confirmation" role="group" aria-label="Confirm library deletion"><h4>Delete {deletion.name}?</h4><p>Remove these saved references. Captured runs and active turns keep their snapshots.</p>
-      <ul>{deletion.preview.references.map(ref => <li key={`${ref.kind}/${ref.projectId}/${ref.id}`}>{ref.title} · {ref.kind === 'captured_run' ? 'Captured run (preserved)' : ref.kind === 'global_agent' ? 'Global agent' : ref.kind === 'agent_binding' ? 'Agent-linked session' : ref.kind.replaceAll('_', ' ')}</li>)}</ul>
-      {!deletion.preview.references.length && <p>No saved references.</p>}
-      <AutoPage hasMore={!!deletion.preview.hasMore} cursor={`${deletion.id}/${deletion.preview.nextOffset}`} busy={busy} error={error} onLoad={() => void action(async () => {
-        const page = await request<DeletionPreview>(`/api/library/${deletion.kind}/${encodeURIComponent(deletion.id)}/deletion?limit=25&offset=${deletion.preview.nextOffset}`);
-        if (page.revision !== deletion.preview.revision) throw new Error('References changed. Open the deletion preview again.');
-        setDeletion({ ...deletion, preview: { ...page, references: [...new Map([...deletion.preview.references, ...page.references].map(item => [`${item.kind}/${item.projectId}/${item.id}`, item])).values()] } });
-      })} />
-      <div className="dialog-actions"><Button disabled={busy} onClick={() => setDeletion(undefined)}>Cancel</Button><Button variant="primary" disabled={busy} onClick={() => void action(async () => { await request(`/api/library/${deletion.kind}/${encodeURIComponent(deletion.id)}`, 'DELETE', { revision: deletion.preview.revision }); setDeletion(undefined); })}>Delete and remove references</Button></div>
-    </div>}
+      <section className="session-picker-detail" key={`${category}/${item?.id}`} aria-label="Item details">
+        <Button variant="ghost" size="sm" className="session-picker-back" onClick={() => {
+          setInspecting(false); requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>('.session-picker-row-open[aria-current]')?.focus());
+        }}><ArrowLeft />All {skills ? 'skills' : 'connections'}</Button>
+        {item && !pending ? <>
+          <div className="session-picker-detail-heading"><span className="session-picker-detail-icon"><Icon aria-hidden="true" /></span><h3 tabIndex={-1}>{item.name || item.id}</h3></div>
+          <div className="library-item-actions">
+            {connection && <>
+              <Button size="sm" disabled={disabled} onClick={() => setEditing(connection)}>Edit</Button>
+              <Button size="sm" disabled={disabled} onClick={() => void action(() => request(`${libraryPath(connection.id)}/test`, 'POST', {}))}>Test connection</Button>
+              {connection.config.auth === 'oauth' && <Button size="sm" disabled={disabled} onClick={() => void action(async () => {
+                const result = await request<{ authorizationUrl: string }>(`${libraryPath(connection.id)}/oauth`, 'POST', IS_DESKTOP ? {} : { returnUrl: `${window.location.origin}${window.location.pathname}?klm-library=1` });
+                setAuthorization({ name: connection.name, url: result.authorizationUrl });
+              })}>Authenticate</Button>}
+              {connection.credentialsConfigured && <Button size="sm" disabled={disabled} onClick={() => void action(() => request(`${libraryPath(connection.id)}/disconnect`, 'POST', {}))}>Disconnect</Button>}
+            </>}
+            <Button size="sm" variant="danger-soft" disabled={disabled || inventory?.recoveryPending} onClick={() => setDeletion({ kind: category, id: item.id, name: item.name || item.id, revision: item.revision })}><Trash2 />Delete</Button>
+          </div>
+          {'config' in item ? <ConnectionDetails connection={item} /> : <>
+            {item.error && <p className="form-error">{item.error}</p>}
+            <div className="session-picker-description"><h4>Description</h4><p>{item.description || 'No description provided.'}</p></div>
+            <dl className="session-picker-metadata"><dt>Skill ID</dt><dd>{item.id}</dd><dt>Source</dt><dd>{item.source}</dd>{item.revision && <><dt>Revision</dt><dd title={item.revision}>{item.revision.slice(0, 12)}</dd></>}</dl>
+          </>}
+        </> : <div className="session-picker-empty session-picker-detail-empty"><Icon aria-hidden="true" /><h3>{skills ? 'Skill details' : 'Connection details'}</h3></div>}
+      </section>
+    </div>
+    {deletion && <LibraryDeleteDialog target={deletion} onClose={() => setDeletion(undefined)} onRefresh={refresh} onDeleted={() => {
+      setDeletion(undefined); setActiveId(''); setInspecting(false); setInventory(undefined);
+      if (deletion.kind === 'mcp' && authorization?.name === deletion.name) setAuthorization(undefined);
+      refresh();
+    }} />}
   </section>;
 }
 
-function ConnectionEditor({ connection, onClose, onSaved }: { connection?: EditingConnection; onClose: () => void; onSaved: () => void }) {
+function ConnectionDetails({ connection }: { connection: MCPConnection }) {
+  const [query, setQuery] = useState('');
+  const { config, catalog, credentialsConfigured, lastTestAt, lastTestError } = connection;
+  const tools = catalog?.tools ?? [];
+  const visible = tools.filter(tool => `${tool.name} ${tool.description ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  return <>
+    <dl className="session-picker-metadata">
+      <dt>{config.transport === 'stdio' ? 'Executable' : 'Endpoint URL'}</dt><dd>{config.transport === 'stdio' ? config.command : config.url}</dd>
+      {config.transport === 'stdio' && <><dt>Working directory</dt><dd>{config.cwd || 'Execution directory'}</dd></>}
+      <dt>Authentication</dt><dd>{config.auth === 'none' ? 'None' : config.auth === 'oauth' && !catalog && !lastTestAt ? 'Authenticate to discover tools.' : credentialsConfigured ? 'Credentials configured' : 'Authentication required'}</dd>
+      <dt>Last test</dt><dd>{lastTestAt ? new Date(lastTestAt).toLocaleString() : 'Never tested'}</dd>
+    </dl>
+    {config.transport === 'stdio' && !config.cwd && <p className="session-picker-hint">Set a fixed working directory to discover tools in Library.</p>}
+    {lastTestError && <p className="form-error">{lastTestError}</p>}
+    <div className="session-picker-tools-heading"><h4>Known tools</h4><span>{catalog ? `${tools.length}${catalog.resources ? ' · Resources' : ''}` : 'Not discovered'}</span></div>
+    {!!tools.length && <div className="session-picker-search"><Search aria-hidden="true" /><Input type="search" aria-label="Search tools" placeholder="Search tools" value={query} onChange={event => setQuery(event.target.value)} /></div>}
+    <div className="session-picker-tools">{visible.map(tool => <div className="session-picker-tool" key={tool.name}><strong>{tool.name}</strong>{tool.description && <p>{tool.description}</p>}</div>)}</div>
+    {!!tools.length && !visible.length && <p className="session-picker-hint">No matching tools.</p>}
+  </>;
+}
+
+function ConnectionEditor({ connection, onClose, onSaved }: { connection?: EditingConnection; onClose: () => void; onSaved: (id: string, warning?: string) => void }) {
   const key = `form.mcp:${connection?.id ?? 'new'}`;
   const forgetDrafts = bindDraftDiscard();
   const [revision] = useEngineDraft(`${key}.revision`, connection?.revision ?? '', true);
@@ -108,11 +181,11 @@ function ConnectionEditor({ connection, onClose, onSaved }: { connection?: Editi
       const parsed: unknown = JSON.parse(args);
       if (!Array.isArray(parsed) || !parsed.every(arg => typeof arg === 'string')) throw new Error('Arguments must be a JSON array of strings.');
       await flushDrafts();
-      await request(connection ? libraryPath(connection.id) : '/api/library/mcp', connection ? 'PATCH' : 'POST', {
+      const saved = await request<{ id: string; discoveryWarning?: string }>(connection ? libraryPath(connection.id) : '/api/library/mcp', connection ? 'PATCH' : 'POST', {
         name, revision, config: { ...config, args: parsed }, removeSecrets,
         ...(replaceSecrets ? { secrets: { environment: JSON.parse(environment), headers: JSON.parse(headers), bearer, clientSecret: secret } } : {}),
       });
-      forgetDrafts(key); onSaved();
+      forgetDrafts(key); onSaved(saved.id, saved.discoveryWarning);
     } catch (reason) { setError(failure(reason)); } finally { setSaving(false); finished(); }
   }}>
     <h3>{connection ? 'Edit connection' : 'New MCP connection'}</h3>
@@ -138,6 +211,9 @@ function ConnectionEditor({ connection, onClose, onSaved }: { connection?: Editi
       </>}
       {config.auth === 'oauth' && <label>Client secret<Input type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} /></label>}
     </>}
+    <p className="muted">{config.transport === 'stdio'
+      ? config.cwd ? 'Saving starts the local server to discover tools when credentials are ready.' : 'Set a fixed working directory to discover tools on save.'
+      : config.auth === 'oauth' ? 'Tools are discovered after authentication.' : 'Saving contacts the server to discover tools when credentials are ready.'}</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions"><Button disabled={saving} onClick={() => { forgetDrafts(key); onClose(); }}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>{saving ? 'Saving...' : 'Save connection'}</Button></div>
   </form>;

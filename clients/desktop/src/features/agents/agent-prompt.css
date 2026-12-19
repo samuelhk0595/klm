@@ -1,0 +1,68 @@
+.agent-prompt-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--editor-gutter);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.agent-prompt-toolbar > div { display: flex; gap: var(--space-1); }
+.agent-prompt-toolbar [aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); }
+.agent-prompt-toolbar > button { margin-left: auto; }
+.agent-prompt-canvas { flex: 1; min-height: 0; padding: 0 var(--editor-gutter) var(--editor-gutter); }
+.agent-prompt-canvas .agent-prompt-page {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: var(--space-4);
+  resize: none;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  line-height: 1.7;
+  caret-color: var(--color-accent);
+}
+.agent-prompt-canvas .agent-prompt-page[hidden] { display: none; }
+.agent-prompt-canvas .markdown-body p { margin: 0 0 var(--space-3); line-height: inherit; }
+
+.settings-dialog.agent-definition-dialog.prompt-expanded {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+.agent-definition-dialog.prompt-expanded .agent-definition-form > :not(.agent-editor-body),
+.agent-definition-dialog.prompt-expanded .agent-editor-body > .tab-nav { display: none; }
+.prompt-expanded .agent-prompt-toolbar { border-bottom: 1px solid var(--color-divider); }
+.prompt-expanded .agent-prompt-toolbar label { font-size: var(--text-body); font-weight: 600; }
+.prompt-expanded .agent-prompt-canvas {
+  padding: var(--space-8) var(--space-6) 64px;
+  background: var(--color-subtle);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+.prompt-expanded .agent-prompt-canvas .agent-prompt-page {
+  max-width: 816px;
+  min-height: 1056px;
+  height: auto;
+  field-sizing: content;
+  overflow: hidden;
+  margin-inline: auto;
+  padding: 64px 72px;
+  border-radius: 2px;
+  box-shadow: var(--shadow-card);
+  font: var(--text-body)/1.8 var(--font-sans);
+}
+@media (max-width: 700px) {
+  .agent-prompt-toolbar { gap: var(--space-2); padding-block: var(--space-2); }
+  .agent-prompt-toolbar .button { min-height: 44px; }
+  .agent-prompt-toolbar > button span { display: none; }
+  .prompt-expanded .agent-prompt-canvas { padding: var(--space-4) var(--space-3) var(--space-8); scrollbar-gutter: auto; }
+  .prompt-expanded .agent-prompt-canvas .agent-prompt-page { min-height: 100%; padding: var(--space-6); }
+}

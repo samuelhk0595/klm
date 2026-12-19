@@ -14,6 +14,7 @@
   --color-accent: #2563eb;
   --color-accent-soft: #dbeafe;
   --color-success: #16a34a;
+  --color-git-changes: #007100;
   --color-warning: #b86b10;
   --color-danger: #dc2626;
   --color-rail: var(--color-sidebar);
@@ -114,6 +115,7 @@
   --color-accent: #91adff;
   --color-accent-soft: #182238;
   --color-success: #74c99a;
+  --color-git-changes: #73c991;
   --color-warning: #d6ad72;
   --color-danger: #f0939e;
   --color-rail: #050505;

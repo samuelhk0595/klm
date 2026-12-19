@@ -140,8 +140,8 @@ func (a *app) captureGraphSnapshot(ctx context.Context, projectID, graphID strin
 		if err != nil {
 			return snapshot, nil, err
 		}
-		if authoringSlug(agent.Name) != id {
-			return snapshot, nil, fmt.Errorf("Agent %s name and filename differ.", id)
+		if _, ok := cleanLabel(agent.Name, 80); !ok {
+			return snapshot, nil, fmt.Errorf("Agent %s has an invalid name.", id)
 		}
 		snapshot.Agents = append(snapshot.Agents, AgentRecord{AgentDefinition: agent, ID: id, Revision: revision(data), GraphReferences: []string{}})
 	}
