@@ -103,6 +103,23 @@ func removeLibraryReference(s CapabilitySelection, kind, id string) CapabilitySe
 	return s
 }
 
+// Library references live in agent TOMLs. Unrelated graph or layout errors
+// must not block deletion, but every agent file must be readable and valid.
+func libraryAgents(p Project) ([]AgentRecord, error) {
+	// Removed projects retain their history, but their directories are dormant.
+	if p.Removed {
+		return []AgentRecord{}, nil
+	}
+	catalog, err := loadAuthoringKinds(p, "agents")
+	if err != nil {
+		return nil, fmt.Errorf("Cannot inspect agents in project %s: %w", p.Name, err)
+	}
+	if len(catalog.Errors) > 0 {
+		return nil, fmt.Errorf("Cannot inspect agents in project %s: %s", p.Name, catalog.Errors[0])
+	}
+	return catalog.Agents, nil
+}
+
 // Caller owns authoringMu then libraryMu; capture desired references and exact
 // source revisions. Inaccessible known projects prevent a misleading preview.
 func (a *app) libraryDeletionPreview(kind, id string) (libraryDeletionPreview, error) {
@@ -160,12 +177,12 @@ func (a *app) libraryDeletionPreview(kind, id string) (libraryDeletionPreview, e
 	}
 	a.mu.Unlock()
 	for _, p := range projects {
-		catalog, err := loadAuthoring(p)
-		if err != nil || len(catalog.Errors) > 0 {
-			return result, fmt.Errorf("Cannot inspect agent references in project %s; restore access and resolve authoring errors before deleting.", p.Name)
+		agents, err := libraryAgents(p)
+		if err != nil {
+			return result, err
 		}
 		change := LibraryAuthoringChange{Project: p, Expected: map[string]string{}, Writes: map[string][]byte{}}
-		for _, agent := range catalog.Agents {
+		for _, agent := range agents {
 			selection := CapabilitySelection{Skills: agent.Skills, MCPConnections: agent.MCPConnections}
 			if !selectionReferences(selection, kind, id) {
 				continue

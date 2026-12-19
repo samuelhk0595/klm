@@ -13,6 +13,7 @@ import (
 // The proof is ephemeral. Admission checks its exact execution and native
 // reference again under app.mu and the SQLite write transaction.
 type runnerRecoveryProof struct {
+	Member    *runnerMemberEvidence
 	Execution runnerExecution
 	Native    nativeSession
 	CWD       string

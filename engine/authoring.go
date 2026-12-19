@@ -322,11 +322,15 @@ func graphFile(id string) string  { return ".klm/graphs/" + id + ".yaml" }
 func layoutFile(id string) string { return graphFile(id) + ".layout.json" }
 
 func loadAuthoring(p Project) (AuthoringCatalog, error) {
+	return loadAuthoringKinds(p, "agents", "graphs")
+}
+
+func loadAuthoringKinds(p Project, kinds ...string) (AuthoringCatalog, error) {
 	result := AuthoringCatalog{Agents: []AgentRecord{}, Graphs: []GraphRecord{}, Errors: []string{}}
 	if err := recoverAuthoring(p); err != nil {
 		return result, err
 	}
-	for _, kind := range []string{"agents", "graphs"} {
+	for _, kind := range kinds {
 		probe, err := configPath(p, ".klm/"+kind+"/.probe", false)
 		if err != nil {
 			return result, err
@@ -356,8 +360,8 @@ func loadAuthoring(p Project) (AuthoringCatalog, error) {
 				document, parseErr := readAgentDocument(b)
 				agent := document.AgentDefinition
 				err = parseErr
-				if err == nil && authoringSlug(agent.Name) != id {
-					err = errors.New("Agent name and filename identifier differ.")
+				if _, ok := cleanLabel(agent.Name, 80); err == nil && !ok {
+					err = errors.New("Invalid agent name.")
 				}
 				if err == nil {
 					result.Agents = append(result.Agents, AgentRecord{agent, id, revision(b), []string{}})
@@ -504,7 +508,11 @@ func (a *app) saveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Name = strings.TrimSpace(d.Name)
 	d.Description = strings.TrimSpace(d.Description)
-	id := authoringSlug(d.Name)
+	oldID := r.PathValue("item")
+	id := oldID
+	if id == "" {
+		id = authoringSlug(d.Name)
+	}
 	if _, ok := cleanLabel(d.Name, 80); !ok || !validAuthoringID(id) || len(d.Description) > 960 || strings.TrimSpace(d.Prompt) == "" || len(d.Prompt) > 128<<10 {
 		fail(w, 400, "Enter a valid name and prompt (at most 128 KiB).")
 		return
@@ -521,7 +529,6 @@ func (a *app) saveAgent(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, err.Error())
 		return
 	}
-	oldID := r.PathValue("item")
 	a.mu.Lock()
 	recoveringLibrary := len(a.state.LibraryDeletions) > 0
 	if a.store != nil {
@@ -550,7 +557,7 @@ func (a *app) saveAgent(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Agent changed or was removed. Reload before saving.")
 		return
 	}
-	if id != oldID {
+	if old == nil {
 		if _, err := readConfig(p, agentFile(id)); !errors.Is(err, os.ErrNotExist) {
 			fail(w, 409, "An agent file with this identifier already exists.")
 			return
@@ -569,27 +576,6 @@ func (a *app) saveAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writes := map[string][]byte{agentFile(id): b}
-	if oldID != "" && oldID != id {
-		writes[agentFile(oldID)] = nil
-		for _, g := range c.Graphs {
-			changed := false
-			for key, node := range g.Definition.Nodes {
-				if node.Agent == oldID {
-					node.Agent = id
-					g.Definition.Nodes[key] = node
-					changed = true
-				}
-			}
-			if changed {
-				data, err := yaml.Marshal(g.Definition)
-				if err != nil {
-					fail(w, 400, err.Error())
-					return
-				}
-				writes[graphFile(g.ID)] = data
-			}
-		}
-	}
 	if err = commitAuthoring(p, writes); err != nil {
 		fail(w, 500, "Could not finish saving agent: "+err.Error())
 		return

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, BookOpen, Check, ChevronRight, LockKeyhole, Plug, RefreshCw, Search } from 'lucide-react';
 import { Button, IconButton } from '../../design-system/Button';
 import { Input } from '../../design-system/Input';
-import { getLibrary, type CapabilitySelection, type LibraryInventory, type MCPConnection, type MCPSelection, type SkillEntry } from './api';
+import { getLibrary, selectKnownTools, type CapabilitySelection, type LibraryInventory, type MCPConnection, type MCPSelection, type SkillEntry } from './api';
 import { LibrarySkillsPaging } from './LibrarySkillsPaging';
 import './session-library.css';
 
@@ -56,7 +56,8 @@ export function SessionCapabilityPicker({ value, onChange, harness, general, dis
   function toggle(entry: PickerEntry, checked: boolean) {
     if (disabled) return;
     if (category === 'skills') onChange({ ...value, skills: checked ? [...value.skills, entry.id] : value.skills.filter(id => id !== entry.id) });
-    else onChange({ ...value, mcpConnections: checked ? [...value.mcpConnections, { connectionId: entry.id, tools: [] }] : value.mcpConnections.filter(connection => connection.connectionId !== entry.id) });
+    else if (!checked) onChange({ ...value, mcpConnections: value.mcpConnections.filter(connection => connection.connectionId !== entry.id) });
+    else if (entry.connection) onChange({ ...value, mcpConnections: [...value.mcpConnections, selectKnownTools(entry.connection)] });
   }
   function inspect(id: string) {
     setActiveId(id); setShowDetail(true);

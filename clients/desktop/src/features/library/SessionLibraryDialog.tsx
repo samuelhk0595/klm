@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, BookOpen, LockKeyhole, X } from 'lucide-react';
 import { Button, IconButton } from '../../design-system/Button';
-import { request, type Session } from '../../engine';
+import { EngineRequestError, request, type Session } from '../../engine';
 import { capabilityPath, emptySelection, selectionKey, selectionOf, type ConversationCapabilities } from './api';
 import { SessionCapabilityPicker } from './SessionCapabilityPicker';
 import './session-library.css';
@@ -22,6 +22,7 @@ function UnboundSessionLibraryDialog({ session, onClose }: { session: Session; o
   const [state, setState] = useEngineDraft<ConversationCapabilities | undefined>(`${key}.base`, undefined);
   const [draft, setDraft] = useEngineDraft(`${key}.selection`, emptySelection);
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -40,12 +41,18 @@ function UnboundSessionLibraryDialog({ session, onClose }: { session: Session; o
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError('');
+    setLoading(true); setError(''); setConflict(false);
     request<ConversationCapabilities>(capabilityPath(session.id), 'GET', undefined, 15000, controller.signal).then(value => {
-      if (!controller.signal.aborted) {
-        if (!hasEngineDraft(`${key}.base`)) setState(value);
-        if (!hasEngineDraft(`${key}.selection`)) setDraft(selectionOf(value.desired));
+      if (controller.signal.aborted) return;
+      // Desktop also retains clean drafts when the dialog is closed with X or Escape.
+      const restored = dirty && hasEngineDraft(`${key}.base`) && hasEngineDraft(`${key}.selection`);
+      if (restored && selectionKey(draft) !== selectionKey(value.desired) && selectionKey(state?.desired) !== selectionKey(value.desired)) {
+        setConflict(true);
+        setError('The saved selection changed. Reload to review the latest selection.');
+        return;
       }
+      setState(value);
+      if (!restored) setDraft(selectionOf(value.desired));
     }, reason => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Could not load selection.');
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -60,9 +67,9 @@ function UnboundSessionLibraryDialog({ session, onClose }: { session: Session; o
 
   function close(preserve = false) {
     if (saving) return;
+    if (!dirty) { forgetDrafts(key); onClose(); return; }
     if (IS_DESKTOP && preserve) { onClose(); return; }
-    if (dirty) setConfirmation('close');
-    else onClose();
+    setConfirmation('close');
   }
   function reload() {
     if (saving) return;
@@ -70,12 +77,26 @@ function UnboundSessionLibraryDialog({ session, onClose }: { session: Session; o
     else { forgetDrafts(key); setAttempt(n => n + 1); }
   }
   async function save() {
-    if (!state || loading || saving || locked || !dirty) return;
+    if (!state || loading || saving || locked || conflict || !dirty) return;
     const finished = beginLocalActivity('Saving session Library');
     setSaving(true); setError('');
     try {
       await flushDrafts();
-      await request<ConversationCapabilities>(capabilityPath(session.id), 'PATCH', { revision: state.revision, selection: draft });
+      const path = capabilityPath(session.id);
+      const update = (revision: ConversationCapabilities['revision']) => request<ConversationCapabilities>(path, 'PATCH', { revision, selection: draft });
+      try {
+        await update(state.revision);
+      } catch (reason) {
+        if (!(reason instanceof EngineRequestError) || reason.status !== 409) throw reason;
+        const latest = await request<ConversationCapabilities>(path);
+        if (latest.revision === state.revision) throw reason;
+        const saved = selectionKey(latest.desired);
+        if (saved !== selectionKey(draft)) {
+          // Retry once only when the revision advanced without changing the user's base.
+          if (saved !== selectionKey(state.desired)) { setConflict(true); throw reason; }
+          await update(latest.revision);
+        }
+      }
       forgetDrafts(key); onClose();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save selection.'); }
     finally { setSaving(false); finished(); }
@@ -90,7 +111,7 @@ function UnboundSessionLibraryDialog({ session, onClose }: { session: Session; o
     <footer className="session-library-footer">
       {confirmation ? <div className="session-library-confirmation" role="alert"><div><strong>{confirmation === 'close' ? 'Discard unsaved changes?' : 'Reload the saved selection?'}</strong><p>Your changes in this dialog will be discarded.</p></div><div><Button onClick={() => setConfirmation(null)}>Keep editing</Button><Button variant="danger-soft" onClick={() => { forgetDrafts(key); if (confirmation === 'close') onClose(); else { setConfirmation(null); setAttempt(n => n + 1); } }}>{confirmation === 'close' ? 'Discard changes' : 'Reload selection'}</Button></div></div> : <>
         <div className="session-library-summary"><strong>{loading ? 'Loading selection…' : !state ? 'Selection unavailable' : `${displayed.skills.length} ${displayed.skills.length === 1 ? 'skill' : 'skills'} · ${displayed.mcpConnections.length} ${displayed.mcpConnections.length === 1 ? 'connection' : 'connections'} · ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`}</strong>{state && <span aria-live="polite">{locked ? 'Current automation selection' : dirty ? 'Unsaved changes · Applies next turn' : pending ? 'Saved selection · Applies next turn' : 'Selection up to date'}</span>}</div>
-        <div className="session-library-actions"><Button disabled={saving} onClick={() => close()}>{dirty ? 'Cancel' : 'Close'}</Button>{!locked && <Button variant="primary" disabled={!state || loading || saving || !dirty} onClick={() => void save()}>{saving ? 'Saving…' : 'Save selection'}</Button>}</div>
+        <div className="session-library-actions"><Button disabled={saving} onClick={() => close()}>{dirty ? 'Cancel' : 'Close'}</Button>{!locked && <Button variant="primary" disabled={!state || loading || saving || conflict || !dirty} onClick={() => void save()}>{saving ? 'Saving…' : 'Save selection'}</Button>}</div>
       </>}
     </footer>
   </dialog>;

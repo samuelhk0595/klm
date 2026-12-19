@@ -1,17 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type SessionMetadata struct {
-	SessionID string `json:"sessionId"`
-	GitBranch string `json:"gitBranch,omitempty"`
+	SessionID  string `json:"sessionId"`
+	GitBranch  string `json:"gitBranch,omitempty"`
+	GitChanges *int   `json:"gitChanges,omitempty"`
+	GitAhead   *int   `json:"gitAhead,omitempty"`
 }
 
 func (a *app) getSessionMetadata(w http.ResponseWriter, r *http.Request) {
@@ -32,13 +36,7 @@ func (a *app) getSessionMetadata(w http.ResponseWriter, r *http.Request) {
 				cwd = p.Folder
 			}
 		}
-		metadata := SessionMetadata{SessionID: s.ID}
-		if cwd != "" {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			metadata.GitBranch = currentGitBranch(ctx, cwd)
-			cancel()
-		}
-		respond(w, 200, metadata)
+		respond(w, 200, sessionGitMetadata(r.Context(), s.ID, cwd))
 		return
 	}
 	a.mu.Lock()
@@ -56,33 +54,58 @@ func (a *app) getSessionMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Unlock()
 
-	metadata := SessionMetadata{SessionID: id}
-	if cwd != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		metadata.GitBranch = currentGitBranch(ctx, cwd)
-		cancel()
-	}
-	respond(w, 200, metadata)
+	respond(w, 200, sessionGitMetadata(r.Context(), id, cwd))
 }
 
-func currentGitBranch(ctx context.Context, cwd string) string {
+func sessionGitMetadata(parent context.Context, id, cwd string) SessionMetadata {
+	metadata := SessionMetadata{SessionID: id}
+	if cwd == "" {
+		return metadata
+	}
 	git, ok := executable("git")
 	if !ok {
-		return ""
+		return metadata
 	}
-	cmd := exec.CommandContext(ctx, git, "symbolic-ref", "--quiet", "--short", "HEAD")
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, git, "--no-optional-locks", "-c", "core.fsmonitor=false",
+		"status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=all")
 	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=Never")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=Never", "GIT_NO_LAZY_FETCH=1")
 	cmd.Stderr = &cappedBuffer{}
 	cmd.WaitDelay = time.Second
 	configureProcess(cmd)
-	output, err := cmd.Output()
-	if err != nil || ctx.Err() != nil || len(output) > 4096 {
-		return ""
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return metadata
 	}
-	branch := strings.TrimSpace(strings.ToValidUTF8(string(output), ""))
-	if branch == "HEAD" || strings.ContainsAny(branch, "\r\n") {
-		return ""
+	// Without -z, Git quotes newlines and emits one record per changed path,
+	// including renames and paths with both staged and unstaged changes.
+	scanner := bufio.NewScanner(stdout)
+	changes := 0
+	var ahead *int
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case strings.HasPrefix(line, "# branch.head "):
+			branch := strings.TrimPrefix(line, "# branch.head ")
+			if branch != "(detached)" && branch != "HEAD" && len(branch) <= 4096 {
+				metadata.GitBranch = strings.ToValidUTF8(branch, "")
+			}
+		case strings.HasPrefix(line, "# branch.ab +"):
+			count, _, _ := strings.Cut(strings.TrimPrefix(line, "# branch.ab +"), " ")
+			if n, err := strconv.Atoi(count); err == nil {
+				ahead = &n
+			}
+		case len(line) > 1 && strings.ContainsRune("12u?", rune(line[0])):
+			changes++
+		}
 	}
-	return branch
+	if scanner.Err() != nil {
+		cancel()
+	}
+	if err := cmd.Wait(); err == nil && ctx.Err() == nil && metadata.GitBranch != "" {
+		metadata.GitChanges, metadata.GitAhead = &changes, ahead
+	}
+	return metadata
 }

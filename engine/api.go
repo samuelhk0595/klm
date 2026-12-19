@@ -178,6 +178,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/updates", a.updates)
 	mux.HandleFunc("PATCH /api/sessions/{id}/events/{eventID}", a.chatSessionHandler(a.patchEvent))
 	mux.HandleFunc("POST /api/sessions/{id}/stop", a.chatSessionHandler(a.stop))
+	mux.HandleFunc("POST /api/sessions/{id}/close", a.chatSessionHandler(a.closeSession))
 	mux.HandleFunc("POST /api/sessions/{id}/permissions/{permissionID}", a.permissionDecision)
 	mux.HandleFunc("PATCH /api/sessions/{id}/permissions", a.chatSessionHandler(a.updatePermissionSettings))
 	mux.HandleFunc("GET /api/permission-rules", a.permissionRules)
@@ -1155,11 +1156,19 @@ func (a *app) message(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) stop(w http.ResponseWriter, r *http.Request) {
+	a.endSessionExecution(w, r, false)
+}
+
+func (a *app) closeSession(w http.ResponseWriter, r *http.Request) {
+	a.endSessionExecution(w, r, true)
+}
+
+func (a *app) endSessionExecution(w http.ResponseWriter, r *http.Request, dispose bool) {
 	id := r.PathValue("id")
 	var body struct {
 		AutomationRunID string `json:"automationRunId"`
 	}
-	if !decode(w, r, &body) {
+	if r.Body != nil && r.Body != http.NoBody && !decode(w, r, &body) {
 		return
 	}
 	if a.store != nil {
@@ -1167,7 +1176,7 @@ func (a *app) stop(w http.ResponseWriter, r *http.Request) {
 		err := a.confirmSQLAutomationStopLocked(r.Context(), id, body.AutomationRunID)
 		var t *turn
 		if err == nil {
-			t, err = a.stopSQLSessionLocked(id, nil)
+			t, err = a.endSQLSessionLocked(id, nil, dispose)
 		}
 		a.mu.Unlock()
 		if err == nil {
@@ -1197,7 +1206,7 @@ func (a *app) stop(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "This automation run has already ended. Refresh the conversation before stopping it.")
 		return
 	}
-	t, err := a.stopSessionLocked(id, nil)
+	t, err := a.endSessionLocked(id, nil, dispose)
 	a.mu.Unlock()
 	if err == nil {
 		err = waitSessionStop(r.Context(), t)
@@ -1219,8 +1228,23 @@ func (a *app) stop(w http.ResponseWriter, r *http.Request) {
 
 // Caller holds app.mu. Cancellation precedes persistence, even on write failure.
 func (a *app) stopSessionLocked(id string, origin *SpawnOrigin) (*turn, error) {
+	return a.endSessionLocked(id, origin, false)
+}
+
+func (t *turn) requestStopLocked(dispose bool) {
+	t.restartMessageID = ""
+	if dispose {
+		t.closeRequested = true
+		t.agentStop.Store(false)
+	} else if !t.closeRequested && t.ctx.Err() == nil {
+		t.agentStop.Store(true)
+	}
+	t.cancel()
+}
+
+func (a *app) endSessionLocked(id string, origin *SpawnOrigin, dispose bool) (*turn, error) {
 	if a.store != nil {
-		return a.stopSQLSessionLocked(id, origin)
+		return a.endSQLSessionLocked(id, origin, dispose)
 	}
 	if r := a.state.activeAutomation(id); r != nil && !r.StopRequested {
 		return nil, controlError(409, "Confirm stopping the automation run in its conversation first.")
@@ -1235,8 +1259,7 @@ func (a *app) stopSessionLocked(id string, origin *SpawnOrigin) (*turn, error) {
 	t := a.runs[id]
 	// Cancellation must not depend on a successful history/queue write.
 	if t != nil {
-		t.restartMessageID = "" // Explicit Stop cancels a pending Send now continuation.
-		t.cancel()
+		t.requestStopLocked(dispose || a.state.activeAutomation(id) != nil)
 	}
 	if err := a.commitLocked(func(d *diskState) {
 		s := d.session(id)
@@ -1252,13 +1275,20 @@ func (a *app) stopSessionLocked(id string, origin *SpawnOrigin) (*turn, error) {
 	if err := a.cancelLinkedLocked(id); err != nil {
 		return t, err
 	}
-	if t == nil && a.state.activeAutomation(id) != nil {
+	automation := a.state.activeAutomation(id)
+	if t == nil && (automation != nil || dispose && a.runtimes[id] != nil) {
 		ctx, cancel := context.WithCancel(a.ctx)
 		cancel()
 		t = &turn{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+		if a.runs == nil {
+			a.runs = map[string]*turn{}
+		}
 		a.runs[id] = t
 		runtime := a.runtimes[id]
-		runID := a.state.activeAutomation(id).ID
+		var runID string
+		if automation != nil {
+			runID = automation.ID
+		}
 		a.wg.Add(1)
 		go func(t *turn) {
 			defer a.wg.Done()
@@ -1267,7 +1297,7 @@ func (a *app) stopSessionLocked(id string, origin *SpawnOrigin) (*turn, error) {
 			}
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			if t.stopErr == nil {
+			if t.stopErr == nil && runID != "" {
 				_ = a.commitLocked(func(d *diskState) {
 					finishAutomation(d, d.automationRun(runID), "interrupted_by_user", "Stopped by user.")
 				})

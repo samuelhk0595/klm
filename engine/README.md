@@ -552,7 +552,8 @@ Errors are non-2xx JSON objects: `{"error":"message"}`.
 | GET | `/api/sessions/{id}/graph` | Conversation selection, active-run projection and node requests |
 | PATCH | `/api/sessions/{id}/graph` | `{selectedGraphId:string}`; empty string selects None |
 | GET | `/api/graph-runs/{runId}` | Real run summary and terminal result; 404 for unknown runs |
-| POST | `/api/sessions/{id}/stop` | 200 Session after cancellation completes; idle sessions are unchanged |
+| POST | `/api/sessions/{id}/stop` | Interrupt the interactive agent turn and pause queued input, retaining local MCP servers and session workloads |
+| POST | `/api/sessions/{id}/close` | Stop the turn and dispose of this conversation's runtime, including idle harness and MCP processes; returns the retained session |
 | POST | `/api/sessions/{id}/permissions/{permissionID}` | `{decision:"once"\|"session"\|"always"\|"reject"}` -> Session |
 | POST | `/api/sessions/{id}/questions/{questionID}/reply` | `{answers:string[][]}` or `{cancelled:true}` -> Session |
 | POST | `/api/dialogs/directory` | `{path:string\|null}`; explicit native picker on the engine, when advertised |
@@ -1159,7 +1160,7 @@ graph-execution tools. Normal main/side scope is not widened.
 | `session_question_answer` | Exact active native request, including graph requests routed through their owning chat; existing choices, cancellation, custom/multiple answers, resolving conflicts and private-answer masking. |
 | `session_create_options` | Explicit `projectId`, optional harness and pagination; installed harnesses, connected model/effort defaults and recent real general-chat human message IDs. |
 | `session_create` | `{projectId,title,prompt,operationId,sourceUserEventId,harness?,model?,effort?,yolo?}`; normal independent top-level child in the registered project directory, initially without a topic; durable spawn receipt, not completion. |
-| `session_stop` | Chat cancellation, owned native process termination and unsent-queue pause; waits up to 20 seconds, leaves independent `activeGraph` observable. |
+| `session_stop` | Chat cancellation and unsent-queue pause; waits up to 20 seconds, preserving interactive session workloads and independent `activeGraph`. |
 | `session_queue_remove` / `session_queue_send` | Exact `messageId`; existing removal or Send now, with effective item ID and bounded queue state. Sending conflicts. Uncertain Send now requires `retryUncertain:true` after an explicit user recovery decision and can duplicate delivery. |
 | `session_archive` / `session_restore` | Normal top-level metadata only; preserves runtime/requests and topic membership. Restore under an archived topic requires the user to restore that topic first in UI. |
 | `session_permission_reply` | `{sessionId,permissionId,decision,sourceUserEventId?}`; exact currently pending request through its owner, including projected graph requests; offered decision only, native rollback and related-request resolution. |
@@ -1624,7 +1625,8 @@ of runtime executability: unfinished/disconnected destinations can be saved.
   and waits for them before Save/return. Layout never stores executable connections.
 - Definition revisions are hashes of current file bytes. Updates/deletes reject
   stale revisions rather than overwriting newer edits. Renaming a graph moves both
-  files; renaming an agent updates saved graph references.
+  files. An agent's name determines its identifier only at creation. Later edits
+  preserve its slug, source UID, TOML path and saved graph references.
 - Referenced agents cannot be deleted or disabled. Graph references are derived
   from YAML, not fixture counters or cached UI state.
 - Writes use same-directory temporary files and atomic replacement. Multi-file
@@ -1902,8 +1904,8 @@ the old harness/profile and gateways are closed; the session process container a
 its workload survive. The old managed profile and gateway credentials are never
 reused. Existing workload is recorded before marking the new harness infrastructure,
 so a carried browser/server still prevents idle expiry. This preserves the active
-LED and Happening now entry between turns. Stop during an active turn shuts down its runtime; Stop while already
-idle only pauses queued input. Failed/cancelled turns and graph nodes retain their
+LED and Happening now entry between turns. Stop interrupts the agent; Close session
+disposes the runtime even when idle. Failed turns and graph nodes retain their
 shutdown paths. OpenCode retains its idle server. Codex requests EOF and waits for
 native shutdown to persist the transcript, then releases that app-server transport
 while retaining the owned process container and unbound role gateway (and any owned
@@ -2024,6 +2026,17 @@ allowlist even in YOLO. Tool calls are not retried after uncertain delivery. The
 engine-owned stdio process group is independent of harness Stop containment and
 is not a filesystem/network sandbox. Graph finality waits for started gateway
 workers; closing a local client is not proof of remote cancellation.
+
+Successful or explicitly stopped interactive turns can retain a stdio server in the conversation's
+runtime. Its process group stays separate from the harness. Each new turn checks
+the connection ID, revision, credential reference and working directory, discovers
+the catalog again and builds fresh routes for the current selection. An idle
+connection has no adapter for elicitation. Removing the connection from the next
+turn's selection or changing its configuration retires the old server. Close session
+and runtime shutdown close retained servers and their descendants. Browser processes
+started by a tool count as workload for idle expiry. HTTP connections, Library
+probes, graph nodes, automation turns, external runners and delegated child turns
+do not use this retention path.
 
 Current limits: 64 saved connections, 32 selected connections per execution, 512
 tools / 32 discovery pages / 2 MiB per catalog, 128 KiB per schema, 4 MiB transport
@@ -2412,13 +2425,12 @@ execution, a full suite, or an adversarial review.
   left running become `error` with a durable interruption event. Native harness
   transcripts remain owned/formatted by the harness itself; they are not part of
   the engine SQL transaction, and a stopped turn may have partial native history.
-- Stop cancels the turn before persistence and independently terminates the whole
-  conversation runtime: Windows closes its owned Job Object, including native
-  subagents and local tool descendants; Unix signals its owned process groups.
-  Native abort/EOF and pending permissions do not gate process termination. The
-  runtime is discarded and a subsequent turn resumes the stored conversation in
-  a new runtime. The stop response waits for termination and the durable cancelled
-  snapshot; unconfirmed termination is reported as an error. There is no replay of
+- Stop cancels the agent and in-flight calls without discarding the interactive
+  conversation's local MCP processes. Close session also terminates the owned
+  harness and MCP process groups and waits for cleanup before returning. The next
+  turn resumes the stored conversation in a fresh runtime. Neither action deletes
+  history or stops independent graphs. Unconfirmed termination is reported as an
+  error. There is no replay of
   the cancelled prompt. Force-killing the engine itself cannot run cleanup and
   may leave external children, which are not blindly killed by PID on restart.
 - Codex resumes threads with `excludeTurns: true` so the response omits the old

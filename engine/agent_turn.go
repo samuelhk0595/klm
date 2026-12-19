@@ -183,6 +183,9 @@ func (a *app) executeBoundQueued(t *turn, s Session, native nativeSession, b bin
 			}
 			return st.putSessionMeta(meta)
 		})
+		if t.closeRequested && a.runs[s.ID] == t {
+			a.disposeTurnRuntimeLocked(s.ID, t, nil)
+		}
 		if a.runs[s.ID] == t {
 			delete(a.runs, s.ID)
 		}

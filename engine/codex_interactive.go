@@ -129,7 +129,11 @@ func (p *adapter) runCodex(b binary, cwd string, payload submission) (err error)
 	process.bindProtocolScope(p.turn.protocolScope)
 	cancelSettled := false
 	defer func() {
-		if p.runtime != nil && p.capabilities != nil {
+		if p.stoppingAgentOnly() {
+			// The interrupt defer ran first. Never reuse a cancelled transport.
+			p.runtime.discardInteractive(process)
+			p.turn.stopErr = errors.Join(p.turn.stopErr, process.owner.Close())
+		} else if p.runtime != nil && p.capabilities != nil {
 			// Native EOF/flush is separate from session disposal. After success,
 			// retain the owned container and background workload across turns.
 			// Only turn-scoped transports/gateways rotate before the next turn.

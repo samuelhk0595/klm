@@ -1,9 +1,9 @@
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Bot, ChevronDown, ChevronRight, ListTodo, MoreHorizontal, PanelLeftClose, Pencil, Plus, Search, Settings, SquarePen, Workflow } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Bot, ChevronDown, ChevronRight, ListTodo, MoreHorizontal, PanelLeftClose, Pencil, Plus, Power, Search, Settings, SquarePen, Workflow } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type CSSProperties, type Dispatch, type SetStateAction } from 'react';
 import { Button, IconButton } from '../../design-system/Button';
 import { Menu, MenuItem } from '../../design-system/Menu';
 import { ENGINE_URL, type Session, type Project, type Topic } from '../../engine';
-import { IS_MOBILE_HOST } from '../../platform';
+import { IS_MOBILE_HOST, openProjectInVSCode } from '../../platform';
 import { MobileSessionSubtitle, SessionRecencySubtitle } from './MobileSessionSubtitle';
 import { topicGroups } from './topics';
 
@@ -12,6 +12,7 @@ const defaultSidebarWidth = 256;
 const maximumSidebarWidth = 520;
 const minimumChatWidth = 400;
 const sidebarWidthKey = `klm.sessions.width.v1:${ENGINE_URL}`;
+const localEditor = !IS_MOBILE_HOST && !!ENGINE_URL && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(ENGINE_URL).hostname);
 type SidebarDrag = { kind: 'topic' | 'session'; id: string };
 type TopicDrop = { topicId: string; side: 'before' | 'after' | 'inside' };
 
@@ -31,7 +32,8 @@ function sessionRuntimeState(session: Session) {
   return { state: 'off', label: 'Runtime stopped' };
 }
 
-export function WorkspaceSidebar({ project, sessions, activeId, activeSection, collapsed, archivedCollapsed, onCollapsedChange, onArchivedCollapsedChange, onSelect, onNew, onRename, onEditTopic, onCreateTopic, onArchiveSession, onArchiveTopic, onMoveSession, onReorderTopic, onClose, onAgents, onGraphs, onProjectSettings, onActivityBoard, hasTaskProvider, paging, onSearchChange, sessionsComplete = true }: {
+export function WorkspaceSidebar({ project, sessions, activeId, activeSection, collapsed, archivedCollapsed, onCollapsedChange, onArchivedCollapsedChange, onSelect, onNew, onRename, onEditTopic, onCreateTopic, onArchiveSession, onCloseSession, onArchiveTopic, onMoveSession, onReorderTopic, onClose, onAgents, onGraphs, onProjectSettings, onActivityBoard, hasTaskProvider, paging, onSearchChange, sessionsComplete = true }: {
+  onCloseSession: (session: Session) => Promise<boolean>;
   paging?: ReactNode | ((expanded: boolean) => ReactNode); onSearchChange?: (query: string) => void; sessionsComplete?: boolean;
   project: Project; sessions: Session[]; activeId: string; collapsed: Record<string, boolean>; archivedCollapsed: boolean; onCollapsedChange: Dispatch<SetStateAction<Record<string, boolean>>>; onArchivedCollapsedChange: (collapsed: boolean) => void;
   onSelect: (id: string) => void; onNew: (topic?: Topic) => void; onRename: (session: Session) => void; onEditTopic: (topic: Topic) => void; onCreateTopic: () => void;
@@ -69,6 +71,7 @@ export function WorkspaceSidebar({ project, sessions, activeId, activeSection, c
     try { localStorage.setItem(sidebarWidthKey, String(savedWidth)); } catch { /* Resizing still works without local storage. */ }
   }, [savedWidth]);
   const [sessionMenu, setSessionMenu] = useState('');
+  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number }>();
   const [topicMenu, setTopicMenu] = useState('');
   const [search, setSearch] = useState<string | null>(null);
   useEffect(() => { const timer = setTimeout(() => onSearchChange?.(search ?? ''), 250); return () => clearTimeout(timer); }, [search, onSearchChange]);
@@ -113,7 +116,21 @@ export function WorkspaceSidebar({ project, sessions, activeId, activeSection, c
 
   function sessionRow(session: Session, archived = false, topicIsArchived = false) {
     const runtime = sessionRuntimeState(session);
+    function openMenu(x: number, y: number) {
+      setActionError(''); setTopicMenu(''); setMenuPosition({ x, y }); setSessionMenu(session.id);
+    }
     return <div key={session.id} data-history-anchor={`session:${session.id}`} className={`session-row ${session.id === activeId ? 'is-active' : ''} ${sessionMenu === session.id ? 'has-open-menu' : ''} ${dragging?.kind === 'session' && dragging.id === session.id ? 'is-dragging' : ''}`} draggable={!archived && !busyAction}
+      onContextMenu={event => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        event.preventDefault(); event.stopPropagation();
+        openMenu(event.clientX, event.clientY);
+      }}
+      onKeyDown={event => {
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+        event.preventDefault();
+        const bounds = event.currentTarget.getBoundingClientRect();
+        openMenu(bounds.left, bounds.bottom);
+      }}
       onDragStart={event => {
         if (event.target instanceof HTMLElement && event.target.closest('.menu-anchor')) { event.preventDefault(); return; }
         event.stopPropagation(); suppressClick.current = true; setSessionMenu(''); setTopicMenu(''); setDrop(null);
@@ -122,13 +139,20 @@ export function WorkspaceSidebar({ project, sessions, activeId, activeSection, c
       <button className="session-item" aria-current={session.id === activeId ? 'page' : undefined} title={session.title} onClick={() => { if (!suppressClick.current) onSelect(session.id); }}>
         {IS_MOBILE_HOST ? <span className="mobile-session-copy"><span className="mobile-session-title">{session.title}</span><MobileSessionSubtitle session={session} now={now} archived={archived} /></span> : <span className="session-copy"><span className="session-title">{session.title}</span><span className="session-meta">{!archived && <i className={`session-runtime-led is-${runtime.state}`} role="img" aria-label={runtime.label} title={runtime.label} />}<SessionRecencySubtitle session={session} now={now} /></span></span>}
       </button>
-      {archived
-        ? !topicIsArchived && <IconButton label={`Restore ${session.title}`} disabled={!!busyAction} onClick={() => void runAction(`restore:${session.id}`, () => onArchiveSession(session, false), 'Could not restore the session. Try again.')}><ArchiveRestore /></IconButton>
-        : <Menu label={`${session.title} actions`} role="menu" className="workspace-action-menu" open={sessionMenu === session.id} onOpenChange={open => { setActionError(''); setSessionMenu(open ? session.id : ''); }} side="bottom" trigger={props => <IconButton {...props} label={`${session.title} actions`}><MoreHorizontal /></IconButton>}>
+      {archived && !topicIsArchived && <IconButton label={`Restore ${session.title}`} disabled={!!busyAction} onClick={() => void runAction(`restore:${session.id}`, () => onArchiveSession(session, false), 'Could not restore the session. Try again.')}><ArchiveRestore /></IconButton>}
+      <Menu label={`${session.title} actions`} role="menu" className="workspace-action-menu session-action-menu" open={sessionMenu === session.id}
+        position={menuPosition} onOpenChange={open => { setActionError(''); setMenuPosition(undefined); setSessionMenu(open ? session.id : ''); }}
+        side="bottom" trigger={props => <IconButton {...props} label={`${session.title} actions`}><MoreHorizontal /></IconButton>}>
+        {!archived && <>
           <MenuItem role="menuitem" disabled={!!busyAction} onClick={() => { setSessionMenu(''); onRename(session); }}><Pencil />Rename</MenuItem>
           {activeTopics.some(topic => topic.id !== session.topicId) && <div className="topic-move-options" role="group" aria-label="Move to topic"><span className="topic-move-heading" aria-hidden="true">Move to topic</span>{activeTopics.filter(topic => topic.id !== session.topicId).map(topic => <MenuItem key={topic.id} role="menuitem" disabled={!!busyAction} title={topic.name} onClick={() => void moveSession(session, topic)}>{topic.name}</MenuItem>)}</div>}
           <MenuItem role="menuitem" disabled={!!busyAction} onClick={() => void runAction(`archive:${session.id}`, () => onArchiveSession(session, true), 'Could not archive the session. Try again.')}><Archive />Archive</MenuItem>
-        </Menu>}
+        </>}
+        <MenuItem role="menuitem" disabled={!!busyAction} title="Stop the agent and close this session’s processes, including MCP servers and browsers" onClick={() => {
+          setSessionMenu('');
+          void runAction(`close:${session.id}`, () => onCloseSession(session), `Could not confirm closure of ${session.title}. Check session status.`);
+        }}><Power aria-hidden="true" />Close session</MenuItem>
+      </Menu>
     </div>;
   }
 
@@ -178,7 +202,21 @@ export function WorkspaceSidebar({ project, sessions, activeId, activeSection, c
   }
 
   return <aside ref={panel} id={panelId} className="workspace-sidebar" aria-label="Sessions" style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
-    <div className="brand-row"><div className="project-sidebar-heading"><strong title={project.name}>{project.name}</strong><IconButton label="Project settings" className="project-settings-button" onClick={() => onProjectSettings(project)}><Settings /></IconButton></div><IconButton label="Close sessions" onClick={onClose}><PanelLeftClose /></IconButton></div>
+    <div className="brand-row">
+      <div className="project-sidebar-heading">
+        <strong title={project.name}>{project.name}</strong>
+        {localEditor && <IconButton label="Open in VS Code" disabled={!!busyAction} onClick={() => void runAction('open-vscode', async () => {
+          await openProjectInVSCode(project.folder);
+          return true;
+        }, 'Could not open the project. Check the folder and your VS Code installation.')}>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path fillRule="evenodd" d="M17 1 23 3.5v17L17 23 7.4 14.6 3 18l-2-1.1V7.1L3 6l4.4 3.4L17 1Zm0 6-6.3 5 6.3 5V7ZM3 9v6l3-3-3-3Z" />
+          </svg>
+        </IconButton>}
+        <IconButton label="Project settings" className="project-settings-button" onClick={() => onProjectSettings(project)}><Settings /></IconButton>
+      </div>
+      <IconButton label="Close sessions" onClick={onClose}><PanelLeftClose /></IconButton>
+    </div>
     <p className="project-folder-label" title={project.folder}><bdi dir="ltr">{project.folder}</bdi></p>
     <nav className="sidebar-navigation" aria-label="Project navigation">
       <Button variant="ghost" size="sm" onClick={() => onNew()}><SquarePen />New session</Button>

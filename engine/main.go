@@ -30,6 +30,8 @@ type turn struct {
 	steerWake             chan struct{}       // protected by app.mu
 	steeringBatches       map[string][]string // Native request -> durable input IDs; protected by app.mu.
 	restartMessageID      string              // Send now continuation after confirmed shutdown; protected by app.mu.
+	agentStop             atomic.Bool         // Set before cancellation; read by process and MCP callbacks.
+	closeRequested        bool                // Full disposal wins over a concurrent Stop; protected by app.mu.
 	graphNotificationID   string
 	prompt                string // complete submission; graphConversationHooks prepends internal instructions
 	consultationID        string

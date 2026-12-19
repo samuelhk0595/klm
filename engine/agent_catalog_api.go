@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
-	"gopkg.in/yaml.v3"
 )
 
 func (a *app) registerAgentRoutes(mux *http.ServeMux) {
@@ -292,8 +291,7 @@ func (a *app) mutateCatalogAgentLocked(ctx context.Context, p Project, oldID str
 		return CatalogAgentRecord{}, agentProblem(404, "agent_not_found", "agent", "Agent not found.")
 	}
 	if old != nil {
-		// Slug conflicts with distinct exact UIDs can be repaired by rename, but
-		// a copied lifetime has no authoritative owner in any scope. Check the
+		// A copied lifetime has no authoritative owner in any scope. Check the
 		// complete effective scan, not the bounded/display-only diagnostics.
 		ownerSources := map[string]AgentSourceRef{}
 		for _, row := range scan.all {
@@ -335,12 +333,12 @@ func (a *app) mutateCatalogAgentLocked(ctx context.Context, p Project, oldID str
 			}
 		}
 	}
-	id := authoringSlug(body.Agent.Name)
-	if remove {
-		id = old.ID
-	}
-	if (old == nil || oldID != id) && !scan.Complete {
-		return CatalogAgentRecord{}, agentProblem(409, "catalog_incomplete", "agent", "Restore access to all registered project catalogs before creating or renaming an agent.")
+	id := oldID
+	if old == nil {
+		if !scan.Complete {
+			return CatalogAgentRecord{}, agentProblem(409, "catalog_incomplete", "agent", "Restore access to all registered project catalogs before creating an agent.")
+		}
+		id = authoringSlug(body.Agent.Name)
 	}
 	if old == nil && (len(scan.all) >= agentCatalogSourceLimit || len(scan.sources) >= agentRegistryLimit) {
 		return CatalogAgentRecord{}, agentProblem(409, "catalog_capacity", "agent", "The bounded agent catalog or source registry is full.")
@@ -361,8 +359,8 @@ func (a *app) mutateCatalogAgentLocked(ctx context.Context, p Project, oldID str
 			return CatalogAgentRecord{}, problem
 		}
 	}
-	if old != nil && (remove || !body.Agent.Enabled || id != old.ID) && !scan.referencesComplete {
-		return CatalogAgentRecord{}, agentProblem(409, "references_unavailable", "agent", "Restore access to graph references before disabling, deleting or renaming this agent.")
+	if old != nil && (remove || !body.Agent.Enabled) && !scan.referencesComplete {
+		return CatalogAgentRecord{}, agentProblem(409, "references_unavailable", "agent", "Restore access to graph references before disabling or deleting this agent.")
 	}
 	if old != nil && (remove || !body.Agent.Enabled) && a.runner != nil {
 		var used bool
@@ -434,13 +432,10 @@ func (a *app) mutateCatalogAgentLocked(ctx context.Context, p Project, oldID str
 				}
 			}
 			expected := ""
-			if old != nil && old.ID == id {
+			if old != nil {
 				expected = old.Revision
 			}
 			write(p, path, data, expected)
-			if old != nil && old.ID != id {
-				write(p, agentFile(old.ID), nil, old.Revision)
-			}
 			newRevision = revision(data)
 		}
 	} else if remove {
@@ -448,43 +443,12 @@ func (a *app) mutateCatalogAgentLocked(ctx context.Context, p Project, oldID str
 	} else {
 		change.Global = &GlobalAgentRecord{ID: uid, Slug: id, Definition: body.Agent, Revision: newRevision}
 	}
-	if old != nil && id != old.ID && !remove {
-		for _, graph := range scan.graphs {
-			if p.ID != "" && graph.Project.ID != p.ID {
-				continue
-			}
-			changed := false
-			for key, node := range graph.Definition.Nodes {
-				if node.Agent == old.ID {
-					node.Agent = id
-					graph.Definition.Nodes[key] = node
-					changed = true
-				}
-			}
-			if changed {
-				raw, err := yaml.Marshal(graph.Definition)
-				if err != nil {
-					return CatalogAgentRecord{}, err
-				}
-				write(graph.Project, graphFile(graph.ID), raw, graph.Revision)
-			}
-		}
-	}
 	state := "linked"
 	if !body.Agent.Enabled {
 		state = "disabled"
 	}
 	if remove {
 		state = "deleted"
-	}
-	if old != nil && old.ID != id {
-		oldPath := ""
-		if p.ID != "" {
-			oldPath = agentFile(old.ID)
-		}
-		record := scan.sources[agentSourceRecordID(old.Source, oldPath)]
-		record.State = "deleted"
-		change.Sources = append(change.Sources, record)
 	}
 	record := AgentSourceRecord{ID: agentSourceRecordID(source, path), Source: source, Path: path, Revision: newRevision, State: state}
 	record.Adopted = p.ID != ""

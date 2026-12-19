@@ -10,6 +10,10 @@ export type MCPConnection = { id: string; name: string; revision: string; config
 export type LibraryInventory = { clientGeneration?: number; skillsRoot: string; skills: SkillEntry[]; skillsHasMore?: boolean; skillsNextOffset?: number; skillsWindowStart?: number; search?: string; connections: MCPConnection[]; recoveryPending: boolean; harnesses: Record<string, { managed: boolean; status: string }> };
 export type DeletionPreview = { revision: string; itemRevision: string; references: { kind: string; id: string; title: string; projectId?: string }[]; hasMore?: boolean; nextOffset?: number; total?: number };
 export const emptySelection = (): CapabilitySelection => ({ skills: [], mcpConnections: [] });
+export const selectKnownTools = (connection: MCPConnection): MCPSelection => ({
+  connectionId: connection.id,
+  tools: connection.catalog?.tools.map(tool => tool.name) ?? [],
+});
 export const selectionOf = (value?: CapabilitySelection): CapabilitySelection => ({ skills: value?.skills ?? [], mcpConnections: value?.mcpConnections ?? [] });
 export const libraryPath = (id: string) => `/api/library/mcp/${encodeURIComponent(id)}`;
 let inventoryGeneration = 0;

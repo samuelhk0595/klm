@@ -262,10 +262,15 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 			p.runtime.runnerExecutionID, p.runtime.runnerTurnID = t.runner.ExecutionID, t.runner.TurnID
 			p.runtime.mu.Unlock()
 		}
-		// Independent of the adapter's event loop and native abort response.
-		// A cancelled turn retires the entire conversation process container.
+		// Only an explicit interactive Stop leaves the session's resources alive.
+		// Full cancellation must still work independently of the adapter loop.
 		if err == nil {
-			stopCancellation = context.AfterFunc(t.ctx, func() { _ = p.runtime.shutdown() })
+			interactive := p.canRetainMCP()
+			stopCancellation = context.AfterFunc(t.ctx, func() {
+				if !interactive || !t.agentStop.Load() {
+					_ = p.runtime.shutdown()
+				}
+			})
 		}
 	}
 	p.graph = graphBinding(t)
@@ -460,7 +465,13 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 	// read the durable session, including when the harness failed or was stopped.
 	err = errors.Join(err, p.closeSubagents(err != nil || p.failed, t.ctx.Err() != nil))
 	err = errors.Join(err, p.stream.close())
-	err = errors.Join(err, p.closeMCP()) // Drain gateway workers before graph settlement.
+	// Always seal the gateway. Stop cancels calls, not the local MCP server.
+	keepMCP := err == nil && p.completed && !p.failed && !p.processDrainFailed && p.canRetainMCP()
+	mcpErr := p.finishMCP(keepMCP)
+	err = errors.Join(err, mcpErr)
+	if t.ctx.Err() != nil && mcpErr != nil {
+		t.stopErr = errors.Join(t.stopErr, mcpErr)
+	}
 	if a.store != nil {
 		_ = t.protocolScope.Close()
 		status := "cancelled"
@@ -513,11 +524,9 @@ func (a *app) execute(t *turn, s Session, native nativeSession, b binary, cwd st
 		// Serialize normal completion against the Stop endpoint. Disarm before
 		// deferred t.cancel so a successful turn can retain its warm runtime.
 		stopCancellation()
-		if t.ctx.Err() != nil {
-			a.mu.Unlock()
-			t.stopErr = errors.Join(t.stopErr, p.runtime.shutdown())
-			a.mu.Lock()
-		}
+	}
+	if t.closeRequested || stopCancellation != nil && t.ctx.Err() != nil && !p.stoppingAgentOnly() {
+		a.disposeTurnRuntimeLocked(s.ID, t, p.runtime)
 	}
 	finalErr := p.finishTurnStateLocked(err)
 	if finalErr != nil {

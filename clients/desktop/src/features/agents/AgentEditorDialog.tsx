@@ -73,9 +73,9 @@ export function AgentEditorDialog({ agent, agents, projectId: managedProject, ma
     skills: agent?.skills ?? [],
     mcpConnections: agent?.mcpConnections?.map(item => ({ ...item, tools: item.tools ?? [] })) ?? [],
   }));
-  const slug = agentSlug(draft.name);
-  const duplicate = !!slug && agents.some(item => item.id !== agent?.id && (item.id === slug || agentSlug(item.name) === slug));
-  const nameError = duplicate ? 'An agent with this identifier already exists.' : draft.name.trim() && !slug ? 'Use at least one letter or number in the name.' : '';
+  const slug = agent?.id ?? agentSlug(draft.name);
+  const duplicate = !agent && !!slug && agents.some(item => item.id === slug);
+  const nameError = duplicate ? 'An agent with this identifier already exists.' : draft.name.trim() && !agentSlug(draft.name) ? 'Use at least one letter or number in the name.' : '';
   const { models, loading, error: catalogError, retry } = useAgentModels(draft.defaultHarness, modelScope);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>();
@@ -87,7 +87,7 @@ export function AgentEditorDialog({ agent, agents, projectId: managedProject, ma
   useEffect(() => () => referencesController.current?.abort(), []);
   const selectedModel = models.find(model => model.id === draft.model);
   const efforts = selectedModel?.efforts ?? [];
-  const generalReady = !!slug && !nameError && !!draft.defaultHarness && !!selectedModel && (!efforts.length || efforts.includes(draft.effort));
+  const generalReady = !!draft.name.trim() && !!slug && !nameError && !!draft.defaultHarness && !!selectedModel && (!efforts.length || efforts.includes(draft.effort));
   const valid = generalReady && !!draft.prompt.trim();
   const hasLibrary = managed || !!projectId;
   const toolCount = draft.mcpConnections.reduce((sum, item) => sum + item.tools.length, 0);

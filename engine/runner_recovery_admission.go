@@ -46,6 +46,8 @@ type runnerResumeRequest struct {
 	ExpectedProjectID   string `json:"expected_project_id,omitempty"`
 	ExpectedKey         string `json:"expected_key,omitempty"`
 	RecoveryPolicy      string `json:"recovery_policy,omitempty"`
+	MissingRoundID      string `json:"missing_round_id,omitempty"`
+	ExpectedInstanceKey string `json:"expected_instance_key,omitempty"`
 }
 
 type runnerResumeResult struct {
@@ -60,6 +62,8 @@ type runnerResumeResult struct {
 
 func runnerRecoveryMessage(reason string) string {
 	switch reason {
+	case "missing_member_result":
+		return "The member ended without recording a result for the original dispatch."
 	case "continuation_queued":
 		return "One original-context continuation is queued; execution outcome is pending."
 	case "continuation_already_queued":
@@ -220,7 +224,11 @@ func runnerResumeObservation(execution runnerExecution) runnerResumeResult {
 }
 
 func runnerResumeFence(execution runnerExecution, body runnerResumeRequest) error {
-	if execution.Kind != "worker" || execution.State != "interrupted" {
+	if body.MissingRoundID != "" {
+		if !runnerMissingResultOwner(execution, body) {
+			return controlError(409, "The original completed member or dispatch changed.")
+		}
+	} else if execution.Kind != "worker" || execution.State != "interrupted" {
 		return controlError(409, "Only interrupted work can resume.")
 	}
 	boundaryChanged := execution.TurnID != body.ExpectedTurnID || execution.SessionID != body.ExpectedSessionID
@@ -277,6 +285,10 @@ func (a *app) runnerResumeKindHTTP(w http.ResponseWriter, r *http.Request, kind 
 		return
 	}
 	id := r.PathValue("runnerId")
+	if kind != "worker" && body.MissingRoundID != "" {
+		fail(w, 400, "Only worker dispatches have member results.")
+		return
+	}
 	prefix := "resume/"
 	fence := runnerResumeFence
 	if kind == "coordinator" {
@@ -356,10 +368,26 @@ func (a *app) runnerResumeKindHTTP(w http.ResponseWriter, r *http.Request, kind 
 				return controlError(503, "Engine is stopping; recovery admission is unavailable.")
 			}
 			previousPolicy := execution.RecoveryPolicy
+			if body.MissingRoundID != "" {
+				member, err := st.memberRecoveryEvidence(execution)
+				if err != nil {
+					return err
+				}
+				if member.RoundID != body.MissingRoundID {
+					return controlError(409, "Member dispatch changed before recovery.")
+				}
+				proof.Member = member
+				runnerObserveInterruption(&execution, "missing_member_result")
+			}
 			if kind == "coordinator" {
 				execution.RecoveryPolicy = body.RecoveryPolicy
 			}
 			if err := a.runner.recoverDrainedTx(st, &execution, proof); err != nil {
+				return err
+			}
+			if body.MissingRoundID != "" && execution.State == "native_completed" {
+				// A denied application continuation must not opt completed work into automatic retries.
+				receipt, err = st.runnerReceipt(owner, body.OperationID, digest, runnerResumeObservation(execution))
 				return err
 			}
 			// Legacy adoption commits with successful fenced admission only. A

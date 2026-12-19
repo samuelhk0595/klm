@@ -4,6 +4,22 @@ body { background-color: var(--color-canvas); background-image: var(--gradient-c
 .desktop-client body { background: var(--color-surface); }
 .desktop-client #root { padding: 0; }
 .desktop-client .app-shell { max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+/* WebView2 reserves a fixed hit area; only the visible thumb grows on hover. */
+@media (forced-colors: none) {
+  .desktop-client ::-webkit-scrollbar { width: 12px; height: 12px; }
+  .desktop-client ::-webkit-scrollbar-track, .desktop-client ::-webkit-scrollbar-corner { background: transparent; }
+  .desktop-client ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  .desktop-client ::-webkit-scrollbar-thumb {
+    border: 4px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: color-mix(in srgb, var(--color-text-muted) 45%, transparent);
+    background-clip: padding-box;
+  }
+  .desktop-client ::-webkit-scrollbar-thumb:hover, .desktop-client ::-webkit-scrollbar-thumb:active {
+    border-width: 2px;
+    background-color: var(--color-text-muted);
+  }
+}
 .app-shell[data-resized] { max-width: none; max-height: none; }
 /* Override floating geometry while maximized, preserving it for restoration. */
 .app-shell.is-maximized { position: fixed; inset: 0; left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
@@ -123,8 +139,12 @@ body { background-color: var(--color-canvas); background-image: var(--gradient-c
 .session-title-button:hover { color: var(--color-accent); }
 .mode-label { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--color-border); border-radius: 6px; color: var(--color-muted); font-size: 12px; white-space: nowrap; }
 .mode-label svg { width: 12px; height: 12px; }
-.session-header-branch { min-width: 0; max-width: clamp(88px, 20vw, 260px); }
-.session-header-branch > span { overflow: hidden; text-overflow: ellipsis; }
+.session-header-branch { min-width: 0; max-width: clamp(152px, 25vw, 340px); overflow: hidden; }
+.session-header-branch .branch-name { overflow: hidden; text-overflow: ellipsis; }
+.branch-stat { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.branch-stat[data-pending] { font-weight: 600; }
+.branch-stat[data-pending="push"] { color: var(--color-accent); }
+.branch-stat[data-pending="changes"] { color: var(--color-git-changes); }
 .session-header-branch svg { flex-shrink: 0; }
 .export-button { border-radius: var(--radius-pill); }
 .mobile-nav { display: none; }
@@ -426,10 +446,10 @@ body { background-color: var(--color-canvas); background-image: var(--gradient-c
 .project-icon-trigger:focus-within { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 .project-folder-trigger:hover { background: var(--color-subtle); }
 .native-picker-overlay:disabled { cursor: wait; }
-.project-sidebar-heading { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.project-sidebar-heading { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
 .project-sidebar-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-body); }
-.project-sidebar-heading > .menu-anchor { margin-left: auto; flex-shrink: 0; }
-.project-settings-button { width: 28px; height: 28px; min-height: 28px; }
+.project-sidebar-heading > .icon-button { width: 28px; height: 28px; min-height: 28px; }
+.project-settings-button { margin-left: auto; }
 .project-folder-label { padding: 0 16px; margin: -6px 0 16px; font-size: 11px; color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .workspace-heading-actions, .workspace-folder-row { display: flex; align-items: center; }
 .workspace-folder-row { position: relative; }
@@ -441,6 +461,8 @@ body { background-color: var(--color-canvas); background-image: var(--gradient-c
 .workspace-folder-row > .menu-anchor { flex-shrink: 0; }
 .workspace-folder-row > .menu-anchor .icon-button { width: 28px; min-height: 28px; height: 28px; }
 .workspace-action-menu { width: 136px; padding: 4px; }
+.workspace-action-menu.session-action-menu { width: 176px; }
+.session-action-menu .menu-item:last-child:not(:only-child) { margin-top: var(--space-1); }
 .workspace-action-menu .menu-item { justify-content: flex-start; gap: 8px; }
 .workspace-group.is-drop-target { border-radius: 8px; background: var(--color-accent-soft); box-shadow: inset 0 0 0 1px var(--color-accent); }
 .archived-row svg { width: 14px; height: 14px; }
@@ -558,7 +580,7 @@ body { background-color: var(--color-canvas); background-image: var(--gradient-c
   .brand { gap: 5px; }
   .session-header { padding: 0 12px; gap: 8px; cursor: auto; touch-action: auto; user-select: auto; }
   .header-leading, .header-actions { gap: 6px; }
-  .session-header-branch { max-width: 84px; }
+  .session-header-branch { max-width: 144px; gap: 4px; padding-inline: 4px; }
   .tab-nav { padding: 0 8px; }
   .chat-history { padding: 24px 16px; gap: 20px; }
   .composer-area { padding: 0 12px 12px; }

@@ -122,7 +122,7 @@ func validateGraphSnapshotV2Catalog(snapshot GraphSnapshot) error {
 			return errors.New("Invalid frozen specialist scope.")
 		}
 		document, err := readAgentDocument([]byte(entry.SourceText))
-		if err != nil || !equalCapturedAgentDefinitions(document.AgentDefinition, entry.Definition) || authoringSlug(entry.Definition.Name) != id || !entry.Definition.Enabled {
+		if err != nil || !equalCapturedAgentDefinitions(document.AgentDefinition, entry.Definition) || !entry.Definition.Enabled {
 			return errors.New("Frozen specialist differs from its captured source definition.")
 		}
 		if entry.Source.Scope == "project" && (entry.Source.ProjectID != snapshot.ProjectID || document.SourceUID != "" && document.SourceUID != entry.Source.SourceUID) {

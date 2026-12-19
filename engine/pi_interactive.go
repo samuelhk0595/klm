@@ -219,7 +219,12 @@ func (p *adapter) runPi(b binary, cwd, text string) (err error) {
 		for _, live := range questionRequests {
 			live.Store(false)
 		}
-		if p.runtime != nil && (children != nil || p.automationRunID != "") {
+		if p.stoppingAgentOnly() && children == nil {
+			if !p.completed && !settlePiCancellation(proc) || p.hasUnconfirmedSteering() {
+				p.runtime.discardInteractive(proc)
+				p.turn.stopErr = errors.Join(p.turn.stopErr, proc.owner.Close())
+			}
+		} else if p.runtime != nil && (children != nil || p.automationRunID != "") {
 			shutdownErr := p.runtime.shutdown()
 			p.processesDrained = shutdownErr == nil
 			err = errors.Join(err, shutdownErr)

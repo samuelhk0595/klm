@@ -246,7 +246,7 @@ export type EngineState = {
 
 export type ModelOption = { id: string; name: string; provider: string; providerName: string; efforts: string[]; defaultEffort?: string };
 export type ModelCatalog = { models: ModelOption[]; connectedProviders: { id: string; name: string; authType: string }[]; defaultModel?: string; defaultEffort?: string; effortLabel: string };
-export type SessionMetadata = { sessionId: string; gitBranch?: string };
+export type SessionMetadata = { sessionId: string; gitBranch?: string; gitChanges?: number; gitAhead?: number };
 export type QuotaSnapshot = { source: string; observedAt: string; stale?: boolean; windows: { name: string; usedPercent: number; resetsAt: number }[] };
 export type TranscriptionVocabularyEntry = { term: string; note: string };
 export type TranscriptionSettings = {

@@ -109,6 +109,9 @@ func TestRunnerDuplicateSourceReceiptsCanonicalInput(t *testing.T) {
 			mux := http.NewServeMux()
 			a.runnerRoutes(mux)
 			input := runnerInput{OperationID: "first-operation", SourceKind: "application_event", SourceID: "same-source", Mode: "queue", Text: "Original attributed continuation"}
+			if state == "retained" {
+				input.Mode = "steer"
+			}
 			post := func(input runnerInput) runnerInput {
 				t.Helper()
 				r := httptest.NewRequest("POST", "http://localhost/api/runner/work/"+execution.ID+"/inputs", bytes.NewReader(runnerRawJSON(input)))
@@ -129,6 +132,13 @@ func TestRunnerDuplicateSourceReceiptsCanonicalInput(t *testing.T) {
 				return result
 			}
 			original := post(input)
+			if input.Mode == "steer" {
+				var payload queuedPayload
+				err := decodeSQLiteRecord(a.ctx, a.store.readers, "queue_payloads", original.ID, 2<<20, &payload)
+				if err != nil || !strings.HasSuffix(payload.Submission.piText(), "\n"+input.Text) {
+					t.Fatal("native steering lost the message body", err)
+				}
+			}
 			if original.ID == "" || original.State != "retained" {
 				t.Fatalf("new input receipt is not durable: %+v", original)
 			}
